@@ -227,9 +227,16 @@ A matriz é o que permite a colisão: a célula que contém um ponto `(px, py, p
 - **Um tipo de bloco novo**: crie um `#define` (por exemplo, `#define MADEIRA 20`; de 10 a 16 são as cores do personagem e 17 é o vidro), desenhe a célula no `atlas.ppm` (há 5 livres) e acrescente o `case` em `celulaDaFace`. Para cor sólida, sem textura, o `case` vai em `corDaFace`.
 - **Quebrar um bloco**: `colocaBloco(VAZIO, x, y, z)` depois de `construirMundo`; o desenho e a colisão passam a ver o buraco. No jogo, o botão esquerdo faz exatamente isso.
 
+## Demonstrações por semana
+
+A pasta [`demonstracao`](demonstracao) tem uma subpasta para cada semana:
+
+- **Semana 10, interface 2D**: [`demonstracao/semana10/README.md`](demonstracao/semana10/README.md)
+- **Semana 12, geração procedural**: [`demonstracao/semana12/README.md`](demonstracao/semana12/README.md), com o que mudou no jogo, os executáveis de demonstração e o roteiro da aula
+
 ## Demonstrações dos erros da Semana 10
 
-O roteiro completo, com o que observar em cada uma, está em [`demonstracao/README.md`](demonstracao/README.md).
+O roteiro completo, com o que observar em cada uma, está em [`demonstracao/semana10/README.md`](demonstracao/semana10/README.md).
 
 As quatro demonstrações são modos temporários de compilação. Sem nenhuma macro, o código permanece na versão correta. Execute os comandos a partir da pasta do projeto, onde está o `atlas.ppm`.
 
