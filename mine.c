@@ -242,7 +242,9 @@
 #define SEMENTE_PADRAO  35u   /* início em terra firme, com lago e picos à vista */
 #define ALTURA_BASE     10
 #define AMPLITUDE       16.0f
-#define FREQUENCIA      0.03f
+#ifndef FREQUENCIA
+#define FREQUENCIA      0.03f /* -DFREQUENCIA=0.06 deixa as colinas mais juntas */
+#endif
 #ifndef OITAVAS
 #define OITAVAS         4     /* -DOITAVAS=1 mostra uma camada só */
 #endif
@@ -2229,7 +2231,10 @@ int alturaDoTerreno(int x, int z)
     z = localDe(z);
 #endif
 
-    r = ruidoOitavas(x * FREQUENCIA, z * FREQUENCIA);          /* 0..1 */
+    /* (float): -DFREQUENCIA=0.06 chega como double; a conta fica em
+       float, como no valor padrão. */
+    r = ruidoOitavas(x * (float)(FREQUENCIA),
+                     z * (float)(FREQUENCIA));                 /* 0..1 */
     h = ALTURA_BASE + (int)floorf(AMPLITUDE * (r - 0.5f) * 2.0f + 0.5f);
 
     if (h < 1) h = 1;

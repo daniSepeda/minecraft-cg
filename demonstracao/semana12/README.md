@@ -72,6 +72,16 @@ semente → espalha → ruidoValor → ruidoOitavas → alturaDoTerreno → colu
 | `PERSISTENCIA` | 0,5 | detalhes mais fortes em relação à forma geral |
 | `NIVEL_AGUA` | 7 | mais área coberta por água |
 
+`FREQUENCIA` e `OITAVAS` podem ser trocados na compilação, sem mexer no
+código: `-DFREQUENCIA=0.06` (colinas mais juntas) ou `-DFREQUENCIA=0.015`
+(mais espaçadas). Sem a macro, valem os valores da tabela. No PowerShell,
+ponha o valor com casa decimal entre aspas, senão ele corta no ponto e o
+gcc recebe `-DFREQUENCIA=0`:
+
+```powershell
+gcc mine.c '-DFREQUENCIA=0.06' -o mine-freq.exe -lglew32 -lfreeglut -lopengl32 -lglu32 -lm
+```
+
 ### Das alturas aos blocos
 
 `colunaEm(x, z)` empilha blocos de `y = 0` até o topo. Para cada andar, uma
