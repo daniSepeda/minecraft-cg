@@ -829,6 +829,9 @@ void posProcessamento(void);        /* depois da cena 3D, antes da mão e da int
 void alternaVento(void);            /* tecla B */
 void desenhaFundoMenuPrincipal(void);   /* atrás do escurecimento do menu principal */
 void desenhaLanterna(float x, float y, float z);    /* modelo da lanterna */
+int  emiteLuz(int tipo);            /* 1: lanterna e lava */
+extern int fontesDeLuzSujas;        /* 1: refazer a lista das fontes de luz */
+void s11_brasa(float x, float y, float z);  /* brasa que sobe da lanterna */
 extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
 
 /*
@@ -2756,6 +2759,8 @@ void colocaBloco(int tipo, int x, int y, int z)
         p = pedacoEm(pedacoDe(x), pedacoDe(z));
         if (!p) return;                     /* pedaço não gerado */
         sujaPedacoEVizinhos(p->px, p->pz);  /* edição: regravar o desenho */
+        if (emiteLuz(tipo) || emiteLuz(p->blocos[localDe(x)][y][localDe(z)]))
+            fontesDeLuzSujas = 1;           /* colocou ou quebrou uma luz */
     }
     p->blocos[localDe(x)][y][localDe(z)] = (unsigned char)tipo;
 }
@@ -2958,6 +2963,7 @@ void geraPedaco(Pedaco *p, int px, int pz)
 
     pedacoGerando = NULL;
     p->ativo = 1;
+    fontesDeLuzSujas = 1;           /* as luzes dele entram na lista */
     sujaPedacoEVizinhos(px, pz);    /* o novo e as bordas dos vizinhos */
 }
 
@@ -2977,7 +2983,10 @@ void atualizaPedacos(void)
         if (pedacos[i].ativo &&
             (abs(pedacos[i].px - jx) > RAIO_PEDACOS ||
              abs(pedacos[i].pz - jz) > RAIO_PEDACOS))
+        {
             pedacos[i].ativo = 0;
+            fontesDeLuzSujas = 1;               /* as luzes dele saem da lista */
+        }
 
     for (px = jx - RAIO_PEDACOS; px <= jx + RAIO_PEDACOS; px++)     /* gera */
         for (pz = jz - RAIO_PEDACOS; pz <= jz + RAIO_PEDACOS; pz++)
@@ -3105,20 +3114,165 @@ int itemSelecionado = 0;
 /* ================================================================== */
 
 
-/* a cada quadro de jogo, com o tempo de quadro */
+/* ------------------------------------------------------------------ */
+/* Blocos que emitem luz                                              */
+/* A lanterna (e a lava, no deserto) iluminam o que está em volta com */
+/* luzes pontuais do pipeline fixo, as mesmas da lâmpada da tecla O:  */
+/* posição com w = 1 e atenuação com a distância d,                   */
+/*                                                                    */
+/*   intensidade = 1 / (constante + linear x d + quadrática x d^2)    */
+/*                                                                    */
+/* O OpenGL tem só 8 luzes (GL_LIGHT0 a GL_LIGHT7). A LIGHT0 continua */
+/* sendo o sol, a lua ou a lâmpada; as fontes de luz MAIS PRÓXIMAS do */
+/* personagem ganham GL_LIGHT1 a GL_LIGHT4. As outras ficam apagadas  */
+/* até ele chegar perto.                                              */
+/*                                                                    */
+/* Procurar as fontes na matriz a cada quadro custaria caro (são      */
+/* 25 pedaços de 16 x 32 x 16 células). Por isso elas ficam numa      */
+/* lista, refeita só quando algo muda: um pedaço gerado ou            */
+/* descartado, ou uma luz colocada ou quebrada (fontesDeLuzSujas).    */
+/* ------------------------------------------------------------------ */
+
+#define MAX_FONTES_LUZ   256
+#define LUZES_DE_BLOCO   4          /* GL_LIGHT1 a GL_LIGHT4 */
+#define INTERVALO_BRASA  0.35f      /* s entre brasas de cada lanterna */
+#define RAIO_BRASA       16.0f      /* só lanternas a até isto soltam brasas */
+
+typedef struct { int x, y, z, tipo; } FonteLuz;
+
+static FonteLuz fontesDeLuz[MAX_FONTES_LUZ];
+static int numFontesDeLuz = 0;
+int fontesDeLuzSujas = 1;
+
+int emiteLuz(int tipo)
+{
+    return tipo == LANTERNA || tipo == LAVA;
+}
+
+/* percorre os pedaços ativos e guarda onde estão as fontes de luz */
+static void refazFontesDeLuz(void)
+{
+    int i, lx, y, lz;
+
+    numFontesDeLuz = 0;
+    for (i = 0; i < MAX_PEDACOS; i++) {
+        Pedaco *p = &pedacos[i];
+        if (!p->ativo) continue;
+        for (lx = 0; lx < LADO_PEDACO; lx++)
+            for (y = 0; y < ALTURA_MUNDO; y++)
+                for (lz = 0; lz < LADO_PEDACO; lz++) {
+                    int tipo = p->blocos[lx][y][lz];
+                    if (!emiteLuz(tipo) || numFontesDeLuz >= MAX_FONTES_LUZ) continue;
+                    fontesDeLuz[numFontesDeLuz].x = p->px * LADO_PEDACO + lx;
+                    fontesDeLuz[numFontesDeLuz].y = y;
+                    fontesDeLuz[numFontesDeLuz].z = p->pz * LADO_PEDACO + lz;
+                    fontesDeLuz[numFontesDeLuz].tipo = tipo;
+                    numFontesDeLuz++;
+                }
+    }
+    fontesDeLuzSujas = 0;
+}
+
+/* Centro da luz de uma fonte. A iluminação é calculada só nos vértices
+   (cantos dos blocos): com a luz rente ao chão, ela chegaria quase de
+   lado e o chão em volta ficaria escuro. Por isso ela fica um pouco
+   acima do bloco que emite. */
+static void centroDaFonte(const FonteLuz *f, float *x, float *y, float *z)
+{
+    *x = f->x + 0.5f;
+    *y = f->y + 1.0f;
+    *z = f->z + 0.5f;
+}
+
+/* índices das até LUZES_DE_BLOCO fontes mais próximas do personagem,
+   da mais próxima à mais distante; devolve quantas achou */
+static int fontesMaisProximas(int escolhidas[LUZES_DE_BLOCO])
+{
+    float distancia[LUZES_DE_BLOCO];
+    int n = 0, i, k;
+
+    for (i = 0; i < numFontesDeLuz; i++) {
+        float x, y, z, d;
+        centroDaFonte(&fontesDeLuz[i], &x, &y, &z);
+        d = (x - jogadorX) * (x - jogadorX) + (y - jogadorY) * (y - jogadorY) +
+            (z - jogadorZ) * (z - jogadorZ);
+        /* inserção ordenada: só fica se for melhor que a última */
+        if (n == LUZES_DE_BLOCO && d >= distancia[n - 1]) continue;
+        k = n < LUZES_DE_BLOCO ? n++ : n - 1;
+        while (k > 0 && distancia[k - 1] > d) {
+            distancia[k] = distancia[k - 1];
+            escolhidas[k] = escolhidas[k - 1];
+            k--;
+        }
+        distancia[k] = d;
+        escolhidas[k] = i;
+    }
+    return n;
+}
+
+/* a cada quadro de jogo, com o tempo de quadro: brasas das lanternas */
 void atualizaAmbiente(float dt)
 {
-    (void)dt;
+    static float acumulador = 0.0f;
+    int i;
+
+    if (fontesDeLuzSujas) refazFontesDeLuz();
+
+    acumulador += dt;
+    if (acumulador < INTERVALO_BRASA) return;
+    acumulador -= INTERVALO_BRASA;
+    for (i = 0; i < numFontesDeLuz; i++) {
+        const FonteLuz *f = &fontesDeLuz[i];
+        float dx = f->x + 0.5f - jogadorX, dz = f->z + 0.5f - jogadorZ;
+        if (f->tipo == LANTERNA && dx * dx + dz * dz < RAIO_BRASA * RAIO_BRASA)
+            s11_brasa(f->x + 0.5f, f->y + 0.62f, f->z + 0.5f);
+    }
 }
 
-/* depois do céu e antes dos blocos, com a câmera já posicionada */
+/* Depois do céu e antes dos blocos, com a câmera já posicionada: a
+   posição de uma luz é transformada pela MODELVIEW do momento em que é
+   enviada, então ela precisa vir depois do gluLookAt para ficar presa
+   ao mundo (como a do sol, em atualizaCeuELuz). */
 void desenhaAmbiente(void)
 {
+    static const GLfloat lanterna[] = { 1.00f, 0.72f, 0.38f, 1.0f };
+    static const GLfloat lava[]     = { 1.00f, 0.45f, 0.12f, 1.0f };
+    static const GLfloat nada[]     = { 0.0f, 0.0f, 0.0f, 1.0f };
+    int escolhidas[LUZES_DE_BLOCO], n, i;
+
+    if (fontesDeLuzSujas) refazFontesDeLuz();
+    n = fontesMaisProximas(escolhidas);
+
+    for (i = 0; i < LUZES_DE_BLOCO; i++) {
+        GLenum luz = GL_LIGHT1 + i;
+        GLfloat posicao[4];
+        const FonteLuz *f;
+
+        if (i >= n) { glDisable(luz); continue; }
+        f = &fontesDeLuz[escolhidas[i]];
+        centroDaFonte(f, &posicao[0], &posicao[1], &posicao[2]);
+        posicao[3] = 1.0f;                  /* w = 1: pontual */
+
+        glLightfv(luz, GL_POSITION, posicao);
+        glLightfv(luz, GL_AMBIENT, nada);
+        glLightfv(luz, GL_DIFFUSE, f->tipo == LANTERNA ? lanterna : lava);
+        glLightfv(luz, GL_SPECULAR, nada);
+        /* alcance de uns 6 blocos: a 1 bloco, 0,8; a 3, 0,4; a 6, 0,15 */
+        glLightf(luz, GL_CONSTANT_ATTENUATION, 1.0f);
+        glLightf(luz, GL_LINEAR_ATTENUATION, 0.15f);
+        glLightf(luz, GL_QUADRATIC_ATTENUATION, 0.12f);
+        glEnable(luz);
+    }
 }
 
-/* depois da cena 3D, sobre a imagem já desenhada */
+/* depois da cena 3D, sobre a imagem já desenhada. As luzes dos blocos
+   valem só para a cena: apagadas aqui, não acendem a demonstração da
+   tecla I nem a interface. */
 void posProcessamento(void)
 {
+    int i;
+
+    for (i = 0; i < LUZES_DE_BLOCO; i++) glDisable(GL_LIGHT1 + i);
 }
 
 /* tecla B */
@@ -4694,7 +4848,9 @@ static void emitir(int tipo, float x, float y, float z, int n, float r, float g,
         if (tipo == S11_POEIRA)   { q->total = q->vida = s11entre(.3f, .7f); q->tamanho = .075f;
                                     q->vy = s11entre(.15f, .5f); q->alpha = .8f; q->vx *= .75f; q->vz *= .75f; }
         switch (tipo) {             /* provisórios: cada um é ajustado por quem o usa */
-            case S11_BRASA:    q->vx *= .1f; q->vz *= .1f; q->vy = s11entre(.2f, .5f); q->tamanho = .03f; break;
+            case S11_BRASA:    q->total = q->vida = s11entre(.6f, 1.3f); q->vx *= .08f; q->vz *= .08f;
+                               q->vy = s11entre(.25f, .6f); q->tamanho = s11entre(.018f, .03f);
+                               q->x = x + s11entre(-.08f, .08f); q->z = z + s11entre(-.08f, .08f); q->y = y; break;
             case S11_LAVA:     q->vx *= .3f; q->vz *= .3f; q->tamanho = .05f; break;
             case S11_EXPLOSAO: q->tamanho = s11entre(.2f, .4f); break;
             case S11_RASTRO:   q->vx = q->vy = q->vz = 0; q->tamanho = .03f; q->alpha = .6f; break;
@@ -4943,6 +5099,12 @@ static int materialDeApoio(void)
 }
 
 /* --- deserto, lava e luz --- */
+
+/* uma brasa laranja que sobe devagar e se apaga (DESERTO, LAVA E LUZ) */
+void s11_brasa(float x, float y, float z)
+{
+    emitir(S11_BRASA, x, y, z, 1, 1.0f, .55f, .15f);
+}
 
 /* --- combate e objetivo --- */
 
