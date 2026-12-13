@@ -181,22 +181,24 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 
 #define PI 3.14159265f
 /* ------------------------------------------------------------------ */
-/* Volumes dos sons. VOLUME_GERAL multiplica TODOS os sons do jogo    */
-/* (o volume do motor da miniaudio). Os outros são o volume de cada   */
-/* som antes dessa multiplicação; os sons curtos que não têm volume   */
-/* próprio (quebrar, colocar, dano) tocam com 1. Valores acima        */
-/* de 1 amplificam: servem para o vento e a lava se destacarem com o  */
-/* volume geral baixo. O que se ouve é volume x VOLUME_GERAL.         */
+/* Volumes dos sons, todos de 0 a 1.                                  */
+/* VOLUME_GERAL é o volume do jogo inteiro: multiplica TODOS os sons  */
+/* (é o volume do motor da miniaudio). Os outros dizem o volume de    */
+/* cada som em relação ao mais alto (a lava, 1). O que se ouve é      */
+/* VOLUME_x * VOLUME_GERAL; assim, mudar VOLUME_GERAL sobe ou desce   */
+/* tudo na mesma proporção, sem mudar o equilíbrio entre os sons, e   */
+/* nenhum som passa de 1 (não distorce).                              */
 /* ------------------------------------------------------------------ */
-#define VOLUME_GERAL      0.30f  /* todos os sons */
-#define VOLUME_PASSOS     0.20f  /* passos, pulos e respingos ao andar */
-#define VOLUME_DIA        0.10f /* ambiente de dia */
-#define VOLUME_NOITE      0.10f /* ambiente de noite */
-#define VOLUME_AGUA       0.30f /* água mais próxima (posicional) */
-#define VOLUME_FOGUEIRA   0.15f /* fogueira do início (posicional) */
-#define VOLUME_VENTO      0.25f /* vento, dentro do deserto */
-#define VOLUME_VENTO_NOITE 0.15f /* a mais no vento, à noite */
-#define VOLUME_LAVA       4.20f /* lava mais próxima (posicional) */
+#define VOLUME_GERAL       0.50f  /* o jogo inteiro */
+#define VOLUME_LAVA        1.00f  /* lava mais próxima (posicional) */
+#define VOLUME_VENTO       0.45f  /* vento, dentro do deserto */
+#define VOLUME_VENTO_NOITE 0.15f  /* a mais no vento, à noite */
+#define VOLUME_EFEITOS     0.30f  /* quebrar, colocar, coletar, golpe, dano */
+#define VOLUME_FOGUEIRA    0.35f  /* fogueira do início (posicional) */
+#define VOLUME_AGUA        0.35f  /* água mais próxima (posicional) */
+#define VOLUME_PASSOS      0.25f  /* passos, pulos e respingos ao andar */
+#define VOLUME_DIA         0.20f  /* ambiente de dia */
+#define VOLUME_NOITE       0.20f  /* ambiente de noite */
 #define INFINITO 1e30f          /* "nunca": distância de um eixo paralelo ao raio */
 
 /* Modos didáticos opcionais para a demonstração da Semana 10.
@@ -5260,16 +5262,19 @@ static float s11rand(void)
 }
 static float s11entre(float a, float b) { return a + (b - a) * s11rand(); }
 
-/* Os passos tocam num grupo da miniaudio com volume próprio
-   (VOLUME_PASSOS). grupoDoProximoSom vale só para o próximo tocar(). */
-static ma_sound_group grupoPassos;
-static int grupoPassosOK = 0;
+/* Os sons curtos tocam em dois grupos da miniaudio, cada um com o seu
+   volume: os passos (VOLUME_PASSOS) e os outros efeitos
+   (VOLUME_EFEITOS). grupoDoProximoSom escolhe os passos só para o
+   próximo tocar(); sem ele, o som vai para os efeitos. */
+static ma_sound_group grupoPassos, grupoEfeitos;
+static int grupoPassosOK = 0, grupoEfeitosOK = 0;
 static ma_sound_group *grupoDoProximoSom = NULL;
 
 static void tocar(const char *arq)
 {
     ma_sound_group *grupo = grupoDoProximoSom;
 
+    if (!grupo && grupoEfeitosOK) grupo = &grupoEfeitos;
     grupoDoProximoSom = NULL;
     if (audioOK) {
         ma_result r = ma_engine_play_sound(&motorAudio, arq, grupo);
@@ -5363,11 +5368,12 @@ int s11_init(void)
         return 0;
     }
     audioOK = 1;
-    /* volume geral mais baixo; o vento e a lava compensam no volume
-       deles, para continuarem claros (DESERTO, LAVA E LUZ) */
+    /* volume do jogo inteiro: multiplica todos os sons (ver VOLUME_) */
     ma_engine_set_volume(&motorAudio, VOLUME_GERAL);
     grupoPassosOK = ma_sound_group_init(&motorAudio, 0, NULL, &grupoPassos) == MA_SUCCESS;
     if (grupoPassosOK) ma_sound_group_set_volume(&grupoPassos, VOLUME_PASSOS);
+    grupoEfeitosOK = ma_sound_group_init(&motorAudio, 0, NULL, &grupoEfeitos) == MA_SUCCESS;
+    if (grupoEfeitosOK) ma_sound_group_set_volume(&grupoEfeitos, VOLUME_EFEITOS);
     if (iniciaLoop(&somFogo,  "sons/fogo.wav",  1)) loopsOK |= 1;
     if (iniciaLoop(&somAgua,  "sons/agua.wav",  1)) loopsOK |= 2;
     if (iniciaLoop(&somDia,   "sons/dia.wav",   0)) loopsOK |= 4;
@@ -5384,7 +5390,8 @@ void s11_shutdown(void)
     if (loopsOK & 8) ma_sound_uninit(&somNoite);
     s11_deserto_fim();
     if (grupoPassosOK) ma_sound_group_uninit(&grupoPassos);
-    grupoPassosOK = 0;
+    if (grupoEfeitosOK) ma_sound_group_uninit(&grupoEfeitos);
+    grupoPassosOK = grupoEfeitosOK = 0;
     ma_engine_uninit(&motorAudio);
     audioOK = 0; loopsOK = 0;
 }
