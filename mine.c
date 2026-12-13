@@ -320,7 +320,10 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
                                  no topo em vez de grama */
 #define ALTURA_NUVEM    28    /* altura (y) das nuvens, acima da neve */
 #define PROB_ARVORE     0.015f
-#define PROB_FLOR       0.04f
+#define PROB_FLOR       0.01f   /* a muda de folhas (PLANTA) */
+#define PROB_CAPIM      0.06f
+#define PROB_FLOR_AMARELA 0.015f
+#define PROB_ARBUSTO    0.015f  /* arbusto seco, no deserto */
 #define RAIO_CLAREIRA   7     /* sem árvores nem flores perto do início */
 
 /* canais do espalhamento: usos independentes do mesmo hash */
@@ -856,6 +859,8 @@ void alternaVento(void);            /* tecla B */
 void desenhaFundoMenuPrincipal(void);   /* atrás do escurecimento do menu principal */
 void desenhaLanterna(float x, float y, float z);    /* modelo da lanterna */
 int  emiteLuz(int tipo);            /* 1: lanterna e lava */
+int  ehPlanta(int tipo);            /* 1: planta em planos cruzados */
+int  celulaDaPlanta(int tipo);      /* célula do atlas de cada planta */
 extern int fontesDeLuzSujas;        /* 1: refazer a lista das fontes de luz */
 void s11_brasa(float x, float y, float z);  /* brasa que sobe da lanterna */
 void s11_vento(float alvo, float dt);        /* volume do vento do deserto */
@@ -1180,7 +1185,7 @@ int passadaDoBloco(int tipo)
 {
     /* a lanterna é menor que o cubo e tem a alça vazada: o que fica
        atrás dela precisa aparecer, como nas folhas */
-    if (tipo == FOLHA || tipo == PLANTA || tipo == LANTERNA)
+    if (tipo == FOLHA || ehPlanta(tipo) || tipo == LANTERNA)
         return PASSADA_RECORTE;
 
     if (tipo == VIDRO || tipo == AGUA)
@@ -1301,7 +1306,8 @@ void casinhaEm(int x, int z)
 /* (desenhaItens, na seção ITENS). O item pode usar uma célula do     */
 /* atlas ou uma representação provisória, desenhada com cor sólida.   */
 /*                                                                    */
-/* A função desenhaPlanta() utiliza a textura de uma folha para        */
+/* A função desenhaPlanta() utiliza a célula da planta (a muda usa a  */
+/* da folha; capim, flor amarela e arbusto seco têm a sua) para       */
 /* construir dois planos diagonais cruzados, formando um modelo       */
 /* tridimensional simples. O descarte de faces traseiras é desativado */
 /* temporariamente para que a planta seja visível de ambos os lados.  */
@@ -1353,12 +1359,34 @@ void desenhaItem(int celula)
     glEnable(GL_TEXTURE_2D);
 }
 
-void desenhaPlanta(int x, int y, int z)
+/* Plantas: tipos sem volume, desenhados em planos cruzados. Não são
+   sólidas (blocoSolido), não servem de apoio nem de topo da coluna, e
+   ficam na passada de recorte. */
+int ehPlanta(int tipo)
+{
+    return tipo == PLANTA || tipo == CAPIM || tipo == FLOR_AMARELA ||
+           tipo == ARBUSTO_SECO;
+}
+
+int celulaDaPlanta(int tipo)
+{
+    switch (tipo) {
+        case CAPIM:        return CEL_CAPIM;
+        case FLOR_AMARELA: return CEL_FLOR_AMARELA;
+        case ARBUSTO_SECO: return CEL_ARBUSTO_SECO;
+        default:           return CEL_FOLHA;   /* a muda */
+    }
+}
+
+void desenhaPlanta(int x, int y, int z, int celula)
 {
     float s0, t0, lado;
 
-    /* Obtém as coordenadas da textura da folha no atlas */
-    coordenadasDaCelula(CEL_FOLHA, &s0, &t0, &lado);
+    /* Obtém as coordenadas da célula da planta no atlas. O atlas é
+       ligado aqui porque, com as texturas procedurais (tecla X), a
+       textura ativa pode ser a do bloco desenhado antes */
+    coordenadasDaCelula(celula, &s0, &t0, &lado);
+    glBindTexture(GL_TEXTURE_2D, atlas);
 
     /* Desliga o descarte de faces traseiras.
        Assim, a planta aparece dos dois lados. */
@@ -1371,6 +1399,11 @@ void desenhaPlanta(int x, int y, int z)
 
     /* Cor branca para não alterar as cores originais da textura */
     glColor3f(1.0f, 1.0f, 1.0f);
+
+    /* Normal para cima, a mesma do topo do chão: sem ela, os planos
+       herdariam a normal do último bloco desenhado e, se ela apontasse
+       para longe do sol, a planta ficaria escura */
+    glNormal3f(0.0f, 1.0f, 0.0f);
 
     glPushMatrix();
     glTranslatef((float)x, (float)y, (float)z);
@@ -1468,8 +1501,8 @@ static void desenhaBlocosDoPedaco(Pedaco *p, int passada)
                 if (passadaDoBloco(tipo) != passada)
                     continue;
 
-                if (tipo == PLANTA)
-                    desenhaPlanta(x0 + lx, y, z0 + lz);
+                if (ehPlanta(tipo))
+                    desenhaPlanta(x0 + lx, y, z0 + lz, celulaDaPlanta(tipo));
                 else
                     blocoEm(tipo, x0 + lx, y, z0 + lz);
             }
@@ -1530,8 +1563,8 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
 #else
                     if (p->blocos[lx][y][lz] != tipo) continue;
 #endif
-                    if (tipo == PLANTA) {       /* planos cruzados: à parte */
-                        desenhaPlanta(x, y, z);
+                    if (ehPlanta(tipo)) {       /* planos cruzados: à parte */
+                        desenhaPlanta(x, y, z, celulaDaPlanta(tipo));
                         continue;
                     }
                     if (tipo == LANTERNA) {     /* modelo próprio: à parte */
@@ -2807,8 +2840,10 @@ void ruinaEm(int x, int z)
 /* da vegetação, independente do relevo.                              */
 /*                                                                    */
 /*   r < PROB_ARVORE                  TRONCO  uma árvore (arvoreEm)   */
-/*   r < PROB_ARVORE + PROB_FLOR      PLANTA  uma flor, em planos     */
+/*   r < PROB_ARVORE + PROB_FLOR      PLANTA  uma muda, em planos     */
 /*                                            cruzados (semana 8)     */
+/*   ... + PROB_CAPIM                 CAPIM         também em planos  */
+/*   ... + PROB_FLOR_AMARELA          FLOR_AMARELA  cruzados          */
 /*   o resto                          VAZIO   nada                    */
 /*                                                                    */
 /* No deserto, em vez disso:                                          */
@@ -2816,6 +2851,7 @@ void ruinaEm(int x, int z)
 /*   centro de uma ruína              TIJOLO  a ruína (ruinaEm)       */
 /*   r < PROB_CACTO                   CACTO   um cacto de 1 a 3       */
 /*                                            blocos (geraPedaco)     */
+/*   r < PROB_CACTO + PROB_ARBUSTO    ARBUSTO_SECO                    */
 /* ------------------------------------------------------------------ */
 
 int vegetacaoEm(int x, int z)
@@ -2826,7 +2862,10 @@ int vegetacaoEm(int x, int z)
     if (biomaEm(x, z) == BIOMA_DESERTO) {
         if (centroDeRuina(x, z)) return TIJOLO;
         if (h <= NIVEL_AGUA + FAIXA_AREIA || pertoDeRuina(x, z)) return VAZIO;
-        return espalha(x, z, CANAL_VEGETACAO) < PROB_CACTO ? CACTO : VAZIO;
+        r = espalha(x, z, CANAL_VEGETACAO);
+        if (r < PROB_CACTO)                return CACTO;
+        if (r < PROB_CACTO + PROB_ARBUSTO) return ARBUSTO_SECO;
+        return VAZIO;
     }
     if (h <= NIVEL_AGUA + FAIXA_AREIA || h >= NIVEL_NEVE) return VAZIO;
     if (abs(x - (int)INICIO_X) <= RAIO_CLAREIRA &&
@@ -2834,7 +2873,12 @@ int vegetacaoEm(int x, int z)
         return VAZIO;   /* clareira no início: nada tapa a câmera de trás */
     r = espalha(x, z, CANAL_VEGETACAO);
     if (r < PROB_ARVORE)             return TRONCO;
-    if (r < PROB_ARVORE + PROB_FLOR) return PLANTA;
+    r -= PROB_ARVORE;
+    if (r < PROB_FLOR)               return PLANTA;
+    r -= PROB_FLOR;
+    if (r < PROB_CAPIM)              return CAPIM;
+    r -= PROB_CAPIM;
+    if (r < PROB_FLOR_AMARELA)       return FLOR_AMARELA;
     return VAZIO;
 }
 
@@ -2969,7 +3013,7 @@ int topoDaColuna(int x, int z)
 
     for (y = ALTURA_MUNDO - 1; y >= 0; y--) {
         int tipo = blocoNoMundo(x, y, z);
-        if (tipo != VAZIO && tipo != NUVEM && tipo != PLANTA) return y;
+        if (tipo != VAZIO && tipo != NUVEM && !ehPlanta(tipo)) return y;
     }
     return -1;
 }
@@ -3136,7 +3180,7 @@ void geraPedaco(Pedaco *p, int px, int pz)
         for (z = z0 - MARGEM_COPA; z < z0 + LADO_PEDACO + MARGEM_COPA; z++) {
             int v = vegetacaoEm(x, z);
             if (v == TRONCO)      arvoreEm(x, z);
-            else if (v == PLANTA) colocaBloco(PLANTA, x, alturaDoTerreno(x, z) + 1, z);
+            else if (ehPlanta(v)) colocaBloco(v, x, alturaDoTerreno(x, z) + 1, z);
             else if (v == TIJOLO) ruinaEm(x, z);
             else if (v == CACTO) {          /* 1 a 3 blocos de altura */
                 int h = alturaDoTerreno(x, z), k;
@@ -3506,7 +3550,7 @@ int   jogadorNoChao = 0;
 /* Uma célula impede a passagem? Abaixo do fundo e em pedaço ainda    */
 /* não gerado conta como sólido, para ninguém cair por um buraco que  */
 /* ainda não existe; acima do teto deixa passar. Dentro, VAZIO, AGUA  */
-/* e PLANTA deixam passar.                                            */
+/* e as plantas (ehPlanta) deixam passar.                             */
 /* ------------------------------------------------------------------ */
 
 int blocoSolido(int x, int y, int z)
@@ -3518,7 +3562,7 @@ int blocoSolido(int x, int y, int z)
     if (!pedacoEm(pedacoDe(x), pedacoDe(z))) return 1;  /* não gerado */
 
     tipo = blocoNoMundo(x, y, z);
-    return tipo != VAZIO && tipo != AGUA && tipo != PLANTA;
+    return tipo != VAZIO && tipo != AGUA && !ehPlanta(tipo);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4445,12 +4489,12 @@ void desenhaItens(void)
         const Item *it = &itens[i];
         float flutua = 0.1f + 0.05f * sinf(3.0f * it->idade);
 
-        if (it->tipo == PLANTA || it->tipo == MACA) {   /* imagem (semana 8) */
+        if (ehPlanta(it->tipo) || it->tipo == MACA) {   /* imagem (semana 8) */
             glPushMatrix();
             glTranslatef(it->x, it->y + flutua, it->z);
             glScalef(0.6f, 0.6f, 0.6f);
             glDisable(GL_CULL_FACE);
-            desenhaItem(it->tipo == PLANTA ? CEL_FOLHA : SEM_TEXTURA);
+            desenhaItem(ehPlanta(it->tipo) ? celulaDaPlanta(it->tipo) : SEM_TEXTURA);
             glEnable(GL_CULL_FACE);
             glPopMatrix();
             continue;
@@ -5079,6 +5123,9 @@ static void corBloco(int t, float *r, float *g, float *b)
         case TIJOLO:  *r = .60f; *g = .27f; *b = .22f; break;
         case ARGILA:  *r = .60f; *g = .37f; *b = .26f; break;
         case LANTERNA: *r = .98f; *g = .78f; *b = .43f; break;
+        case PLANTA: case CAPIM: *r = .33f; *g = .62f; *b = .24f; break;
+        case FLOR_AMARELA: *r = .95f; *g = .80f; *b = .20f; break;
+        case ARBUSTO_SECO: *r = .55f; *g = .40f; *b = .24f; break;
         default:     *r = .53f; *g = .37f; *b = .25f;  /* terra */
     }
 }
@@ -5286,11 +5333,11 @@ static int materialDeApoio(void)
     int t = blocoNoMundo(x, y, z), a, b;
     float meia = LARGURA_JOGADOR * .5f;
 
-    if (t != VAZIO && t != AGUA && t != PLANTA) return t;
+    if (t != VAZIO && t != AGUA && !ehPlanta(t)) return t;
     for (a = (int)floorf(jogadorX - meia); a <= (int)floorf(jogadorX + meia - .001f); a++)
         for (b = (int)floorf(jogadorZ - meia); b <= (int)floorf(jogadorZ + meia - .001f); b++) {
             t = blocoNoMundo(a, y, b);
-            if (t != VAZIO && t != AGUA && t != PLANTA) return t;
+            if (t != VAZIO && t != AGUA && !ehPlanta(t)) return t;
         }
     return VAZIO;
 }
