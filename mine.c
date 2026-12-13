@@ -253,8 +253,8 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define CACTO        25
 #define TABUAS       26
 #define TIJOLO       27
-#define CRISTAL      28 /* semitransparente, roxo, decorativo */
-#define LANTERNA     29 /* emite luz */
+#define ARGILA       28 /* argila cozida, de cor terrosa */
+#define LANTERNA     29 /* emite luz; modelo próprio, menor que o cubo */
 #define LAVA         30 /* emite luz e fere quem entra */
 /* plantas em planos cruzados, cada uma com a sua célula no atlas */
 #define CAPIM        31
@@ -356,7 +356,7 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define CEL_CACTO_LADO  14
 #define CEL_TABUAS      15
 #define CEL_TIJOLO      16
-#define CEL_CRISTAL     17
+#define CEL_ARGILA      17
 #define CEL_LANTERNA    18
 #define CEL_LAVA        19
 #define CEL_CAPIM       20
@@ -581,7 +581,7 @@ extern int modoDemonstracao, modoComponentesLuz, modoSombreamento;
 extern float anguloDemonstracao;
 
 /* Recursos acrescentados: texturas procedurais e shaders de agua/fogo. */
-static GLuint texturasBlocos[18] = {0};
+static GLuint texturasBlocos[NUM_TIPOS] = {0};
 static int usaTexturasProcedurais = 0;  /* tecla X; 0: atlas */
 extern float brilhoDoCeu;
 static GLuint programaAgua = 0, programaFogo = 0;
@@ -828,6 +828,7 @@ void desenhaAmbiente(void);         /* depois do céu, antes dos opacos */
 void posProcessamento(void);        /* depois da cena 3D, antes da mão e da interface */
 void alternaVento(void);            /* tecla B */
 void desenhaFundoMenuPrincipal(void);   /* atrás do escurecimento do menu principal */
+void desenhaLanterna(float x, float y, float z);    /* modelo da lanterna */
 extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
 
 /*
@@ -1077,6 +1078,8 @@ void desenhaFundoMenuPrincipal(void)
 /*   bloco    topo         laterais        base                       */
 /*   GRAMA    grama topo   grama lateral   terra                      */
 /*   TRONCO   anéis        casca           anéis                      */
+/*   ARENITO  arenito topo arenito lateral arenito topo               */
+/*   CACTO    cacto topo   cacto lateral   cacto topo                 */
 /*                                                                    */
 /* face é um dos bits FACE_ (ver desenhaBloco). Nuvem e personagem    */
 /* não têm célula: devolvem SEM_TEXTURA e ficam com cor sólida.       */
@@ -1099,6 +1102,16 @@ int celulaDaFace(int tipo, int face)
         case VIDRO: return CEL_VIDRO;
         case AREIA: return CEL_AREIA;
         case NEVE:  return CEL_NEVE;
+        case ARENITO:
+            if (face == FACE_TOPO || face == FACE_BASE) return CEL_ARENITO_TOPO;
+            return CEL_ARENITO_LADO;
+        case CACTO:
+            if (face == FACE_TOPO || face == FACE_BASE) return CEL_CACTO_TOPO;
+            return CEL_CACTO_LADO;
+        case TABUAS:   return CEL_TABUAS;
+        case TIJOLO:   return CEL_TIJOLO;
+        case ARGILA:   return CEL_ARGILA;
+        case LANTERNA: return CEL_LANTERNA;
         default:    return SEM_TEXTURA;
     }
 }
@@ -1133,7 +1146,9 @@ void coordenadasDaCelula(int celula, float *s0, float *t0, float *lado)
 
 int passadaDoBloco(int tipo)
 {
-    if (tipo == FOLHA || tipo == PLANTA)
+    /* a lanterna é menor que o cubo e tem a alça vazada: o que fica
+       atrás dela precisa aparecer, como nas folhas */
+    if (tipo == FOLHA || tipo == PLANTA || tipo == LANTERNA)
         return PASSADA_RECORTE;
 
     if (tipo == VIDRO || tipo == AGUA)
@@ -1487,6 +1502,11 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
                         desenhaPlanta(x, y, z);
                         continue;
                     }
+                    if (tipo == LANTERNA) {     /* modelo próprio: à parte */
+                        if (aberto) { glEnd(); aberto = 0; }
+                        desenhaLanterna((float)x, (float)y, (float)z);
+                        continue;
+                    }
                     faces = facesVisiveis(x, y, z);
                     if (faces == 0) continue;   /* enterrado */
                     if (!aberto) {
@@ -1806,12 +1826,16 @@ void defineLuzDoCenario(void)
 
 /* Material branco difuso preserva as cores do atlas com GL_MODULATE.
    Água e vidro recebem uma componente especular mais forte; no OpenGL
-   1.0 ela continua sendo modulada pela textura, sem separação posterior. */
+   1.0 ela continua sendo modulada pela textura, sem separação
+   posterior. A lanterna tem emissão: fica clara mesmo sem luz nenhuma
+   chegando nela (a luz que ela joga nos vizinhos é outra coisa, ver
+   DESERTO, LAVA E LUZ). */
 void aplicaMaterial(int tipo)
 {
     const GLfloat ambiente[] = { 0.28f, 0.28f, 0.28f, 1.0f };
     const GLfloat difusa[] = { 1.0f, 1.0f, 1.0f, 1.0f };
     GLfloat especular[] = { 0.12f, 0.12f, 0.12f, 1.0f };
+    GLfloat emissao[] = { 0.0f, 0.0f, 0.0f, 1.0f };
     GLfloat brilho = 12.0f;
 
     if (tipo == VIDRO) {
@@ -1820,9 +1844,12 @@ void aplicaMaterial(int tipo)
     } else if (tipo == AGUA) {
         especular[0] = 0.65f; especular[1] = 0.75f; especular[2] = 0.85f;
         brilho = 64.0f;
-    } else if (tipo == PEDRA) {
+    } else if (tipo == PEDRA || tipo == TIJOLO || tipo == ARENITO ||
+               tipo == ARGILA) {
         especular[0] = especular[1] = especular[2] = 0.22f;
         brilho = 18.0f;
+    } else if (tipo == LANTERNA) {
+        emissao[0] = 0.75f; emissao[1] = 0.55f; emissao[2] = 0.30f;
     } else if (tipo == NUVEM) {
         especular[0] = especular[1] = especular[2] = 0.18f;
         brilho = 18.0f;
@@ -1832,6 +1859,7 @@ void aplicaMaterial(int tipo)
     glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, difusa);
     glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, especular);
     glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, brilho);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, emissao);
 }
 
 /* Coluna de 12 lados. Em GL_SMOOTH, a normal varia em cada vértice;
@@ -1916,6 +1944,8 @@ static int texturaDoBloco(int tipo)
     switch (tipo) {
         case GRAMA: case TERRA: case PEDRA: case TRONCO:
         case FOLHA: case AREIA: case NEVE: case NUVEM:
+        case ARENITO: case CACTO: case TABUAS: case TIJOLO:
+        case ARGILA:
             return tipo;
         default: return -1;
     }
@@ -1931,13 +1961,19 @@ static void corBaseTextura(int tipo, int *r, int *g, int *b)
         case FOLHA: *r=45; *g=112; *b=38; break;
         case AREIA: *r=218; *g=199; *b=135; break;
         case NEVE: *r=225; *g=238; *b=248; break;
+        case ARENITO: *r=214; *g=196; *b=136; break;
+        case CACTO: *r=78; *g=144; *b=60; break;
+        case TABUAS: *r=170; *g=128; *b=78; break;
+        case TIJOLO: *r=150; *g=70; *b=56; break;
+        case ARGILA: *r=152; *g=94; *b=67; break;
         default: *r=220; *g=232; *b=240; break;
     }
 }
 
 static void inicializaTexturas(void)
 {
-    const int tipos[] = {GRAMA,TERRA,PEDRA,TRONCO,FOLHA,AREIA,NEVE,NUVEM};
+    const int tipos[] = {GRAMA,TERRA,PEDRA,TRONCO,FOLHA,AREIA,NEVE,NUVEM,
+                         ARENITO,CACTO,TABUAS,TIJOLO,ARGILA};
     unsigned char pixels[16*16*4];
     int t,x,y,k;
     for (t=0; t<(int)(sizeof(tipos)/sizeof(tipos[0])); ++t) {
@@ -1951,6 +1987,12 @@ static void inicializaTexturas(void)
             if (tipo==PEDRA && ((x*3+y*5)%11)==0) variacao -= 18;
             if (tipo==AREIA) variacao /= 2;
             if (tipo==NEVE || tipo==NUVEM) variacao /= 3;
+            if (tipo==ARENITO) variacao = variacao/2 + ((y%8)==3 ? -20 : 0);
+            if (tipo==CACTO) variacao += ((x%4)==2 ? -18 : 4);
+            if (tipo==TABUAS) variacao += ((y%4)==3 ? -40 : 0);
+            if (tipo==TIJOLO && ((y%4)==3 || ((x+((y/4)%2)*4)%8)==7))
+                variacao = 70;              /* argamassa clara */
+            if (tipo==ARGILA) variacao /= 3;
             k=(y*16+x)*4;
             pixels[k]=(unsigned char)fmaxf(0,fminf(255,br+variacao));
             pixels[k+1]=(unsigned char)fmaxf(0,fminf(255,bg+variacao));
@@ -2244,8 +2286,106 @@ static void facesDoBloco(int tipo, float tom, int faces,
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Lanterna: em vez do cubo inteiro, três peças empilhadas, medidas   */
+/* em 1/16 de bloco (o tamanho de um texel do atlas):                 */
+/*                                                                    */
+/*   alça    dois planos cruzados de 3 x 2, com o meio vazado         */
+/*   tampa   caixa de 4 x 2 x 4                                       */
+/*   corpo   caixa de 6 x 7 x 6, apoiada no chão                      */
+/*                                                                    */
+/* Cada face recebe só o retalho da célula CEL_LANTERNA que tem o     */
+/* tamanho dela, texel por texel (ver o desenho da célula):           */
+/*                                                                    */
+/*   retalho           x, y na célula   largura x altura              */
+/*   lado do corpo     0, 0             6 x 7                         */
+/*   topo do corpo     0, 9             6 x 6                         */
+/*   lado da tampa     6, 0             4 x 2                         */
+/*   topo da tampa     6, 2             4 x 4                         */
+/*   alça              11, 0            3 x 2                         */
+/* ------------------------------------------------------------------ */
+
+/* coordenada de textura do texel p (0..16) da célula, em s ou em t */
+static float texelDaLanterna(float inicio, float p)
+{
+    return inicio + p * (1.0f / CELULAS_POR_LADO) / TAMANHO_CELULA;
+}
+
+/* caixa de (x0, y0, z0) a (x1, y1, z1), em 1/16; o retalho lado vai nas
+   quatro laterais e o retalho topo no topo e na base (u, v, largura e
+   altura, em texels) */
+static void caixaDaLanterna(float x0, float y0, float z0, float x1, float y1, float z1,
+                            const float lado[4], const float topo[4])
+{
+    float s0, t0, l;
+    int f, v;
+
+    coordenadasDaCelula(CEL_LANTERNA, &s0, &t0, &l);
+    for (f = 0; f < 6; f++) {
+        const float *r = f < 4 ? lado : topo;
+        float u0 = texelDaLanterna(s0, r[0]), u1 = texelDaLanterna(s0, r[0] + r[2]);
+        float vc = texelDaLanterna(t0, r[1]), vb = texelDaLanterna(t0, r[1] + r[3]);
+        const float s[4] = { u0, u1, u1, u0 }, t[4] = { vb, vb, vc, vc };
+
+        glNormal3f(normaisDaFace[f][0], normaisDaFace[f][1], normaisDaFace[f][2]);
+        for (v = 0; v < 4; v++) {
+            glTexCoord2f(s[v], t[v]);
+            glVertex3f((x0 + verticesDaFace[f][v][0] * (x1 - x0)) / 16.0f,
+                       (y0 + verticesDaFace[f][v][1] * (y1 - y0)) / 16.0f,
+                       (z0 + verticesDaFace[f][v][2] * (z1 - z0)) / 16.0f);
+        }
+    }
+}
+
+void desenhaLanterna(float x, float y, float z)
+{
+    static const float ladoCorpo[4] = { 0, 0, 6, 7 }, topoCorpo[4] = { 0, 9, 6, 6 };
+    static const float ladoTampa[4] = { 6, 0, 4, 2 }, topoTampa[4] = { 6, 2, 4, 4 };
+    float s0, t0, l, u0, u1, vc, vb;
+    int plano;
+
+    aplicaMaterial(LANTERNA);               /* com emissão: acesa no escuro */
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, atlas);    /* também com a tecla X */
+    glColor3f(1.0f, 1.0f, 1.0f);
+
+    glPushMatrix();
+    glTranslatef(x, y, z);
+    glBegin(GL_QUADS);
+    caixaDaLanterna(5, 0, 5, 11, 7, 11, ladoCorpo, topoCorpo);
+    caixaDaLanterna(6, 7, 6, 10, 9, 10, ladoTampa, topoTampa);
+    glEnd();
+
+    /* alça: planos cruzados, vistos dos dois lados */
+    coordenadasDaCelula(CEL_LANTERNA, &s0, &t0, &l);
+    u0 = texelDaLanterna(s0, 11); u1 = texelDaLanterna(s0, 14);
+    vc = texelDaLanterna(t0, 0);  vb = texelDaLanterna(t0, 2);
+    glDisable(GL_CULL_FACE);
+    glNormal3f(0.0f, 1.0f, 0.0f);
+    for (plano = 0; plano < 2; plano++) {
+        glPushMatrix();
+        glTranslatef(0.5f, 0.0f, 0.5f);
+        glRotatef(45.0f + 90.0f * plano, 0.0f, 1.0f, 0.0f);
+        glBegin(GL_QUADS);
+        glTexCoord2f(u0, vb); glVertex3f(-1.5f / 16.0f,  9.0f / 16.0f, 0.0f);
+        glTexCoord2f(u1, vb); glVertex3f( 1.5f / 16.0f,  9.0f / 16.0f, 0.0f);
+        glTexCoord2f(u1, vc); glVertex3f( 1.5f / 16.0f, 11.0f / 16.0f, 0.0f);
+        glTexCoord2f(u0, vc); glVertex3f(-1.5f / 16.0f, 11.0f / 16.0f, 0.0f);
+        glEnd();
+        glPopMatrix();
+    }
+    glEnable(GL_CULL_FACE);
+    glPopMatrix();
+
+    aplicaMaterial(VAZIO);                  /* sem emissão no que vem depois */
+}
+
 void desenhaBloco(int tipo, float tom, int faces)
 {
+    if (tipo == LANTERNA) {                 /* itens, barra e blocoEm */
+        desenhaLanterna(0.0f, 0.0f, 0.0f);
+        return;
+    }
     estadoDoBloco(tipo);
 
     glBegin(GL_QUADS);
@@ -2950,7 +3090,7 @@ void iniciaMundo(void)
 /* terra, folha, areia, água e neve saem da barra, mas continuam no mundo
    e podem ser quebradas */
 const int tiposItens[NUM_ITENS] = {
-    GRAMA, PEDRA, TRONCO, TABUAS, TIJOLO, ARENITO, VIDRO, CRISTAL, LANTERNA
+    GRAMA, PEDRA, TRONCO, TABUAS, TIJOLO, ARENITO, VIDRO, ARGILA, LANTERNA
 };
 int itemSelecionado = 0;
 
@@ -4443,11 +4583,11 @@ static void tocarVar(const char *prefixo)
 static const char *materialSom(int tipo)
 {
     switch (tipo) {
-        case PEDRA:  return "pedra";
-        case TRONCO: return "madeira";
+        case PEDRA: case TIJOLO: case ARENITO: case ARGILA: return "pedra";
+        case TRONCO: case TABUAS: case CACTO: return "madeira";
         case AREIA:  return "areia";
         case NEVE:   return "neve";
-        case VIDRO:  return "vidro";
+        case VIDRO: case LANTERNA: return "vidro";
         default:     return "grama";    /* terra, folhas e plantas: solo e vegetação */
     }
 }
@@ -4580,6 +4720,12 @@ static void corBloco(int t, float *r, float *g, float *b)
         case FOLHA:  *r = .20f; *g = .53f; *b = .18f; break;
         case NEVE:   *r = .88f; *g = .94f; *b = .98f; break;
         case VIDRO:  *r = .62f; *g = .84f; *b = .91f; break;
+        case ARENITO: *r = .84f; *g = .77f; *b = .53f; break;
+        case CACTO:   *r = .31f; *g = .56f; *b = .24f; break;
+        case TABUAS:  *r = .67f; *g = .50f; *b = .31f; break;
+        case TIJOLO:  *r = .60f; *g = .27f; *b = .22f; break;
+        case ARGILA:  *r = .60f; *g = .37f; *b = .26f; break;
+        case LANTERNA: *r = .98f; *g = .78f; *b = .43f; break;
         default:     *r = .53f; *g = .37f; *b = .25f;  /* terra */
     }
 }
@@ -5919,7 +6065,7 @@ const char *nomeDoTipo(int tipo)
         case CACTO:    return "Cacto";
         case TABUAS:   return "Tabuas";
         case TIJOLO:   return "Tijolo";
-        case CRISTAL:  return "Cristal";
+        case ARGILA:   return "Argila";
         case LANTERNA: return "Lanterna";
         case LAVA:     return "Lava";
         case AGUA:     return "Agua";
