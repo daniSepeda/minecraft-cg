@@ -248,7 +248,28 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define ZUMBI_CALCA  21
 #define ZUMBI_DANO   22 /* o inimigo todo fica vermelho ao ser atingido */
 #define MACA         23 /* item: maçã, só aparece solta no chão          */
-#define NUM_TIPOS    24 /* tamanho dos vetores indexados pelo tipo */
+/* blocos do deserto, da construção e da luz */
+#define ARENITO      24
+#define CACTO        25
+#define TABUAS       26
+#define TIJOLO       27
+#define CRISTAL      28 /* semitransparente, roxo, decorativo */
+#define LANTERNA     29 /* emite luz */
+#define LAVA         30 /* emite luz e fere quem entra */
+/* plantas em planos cruzados, cada uma com a sua célula no atlas */
+#define CAPIM        31
+#define FLOR_AMARELA 32
+#define ARBUSTO_SECO 33
+/* cores dos inimigos novos e da flecha, como as ZUMBI_ */
+#define ESQUELETO_OSSO   34
+#define ESQUELETO_SOMBRA 35 /* olhos, juntas e costelas */
+#define ARCO             36
+#define CREEPER_PELE     37
+#define CREEPER_ROSTO    38
+#define CREEPER_PAVIO    39 /* o creeper clareia enquanto o pavio queima */
+#define FLECHA_HASTE     40
+#define FLECHA_PENA      41
+#define NUM_TIPOS    42 /* tamanho dos vetores indexados pelo tipo */
 
 /* Em que passada de desenho cada tipo entra (ver desenhaOpacos):
    opacos primeiro, depois o recorte (folhas, com vazados) e por último
@@ -315,7 +336,7 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 /* ------------------------------------------------------------------ */
 
 #define ARQUIVO_ATLAS    "atlas.ppm"
-#define CELULAS_POR_LADO 4      /* N: o atlas tem N x N células */
+#define CELULAS_POR_LADO 8      /* N: o atlas tem N x N células */
 #define TAMANHO_CELULA   16     /* pixels de lado de cada célula */
 
 #define CEL_GRAMA_TOPO  0
@@ -329,6 +350,18 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define CEL_AGUA        8
 #define CEL_AREIA       9
 #define CEL_NEVE        10
+#define CEL_ARENITO_TOPO 11
+#define CEL_ARENITO_LADO 12
+#define CEL_CACTO_TOPO  13
+#define CEL_CACTO_LADO  14
+#define CEL_TABUAS      15
+#define CEL_TIJOLO      16
+#define CEL_CRISTAL     17
+#define CEL_LANTERNA    18
+#define CEL_LAVA        19
+#define CEL_CAPIM       20
+#define CEL_FLOR_AMARELA 21
+#define CEL_ARBUSTO_SECO 22     /* da 23 à 63: livres */
 #define SEM_TEXTURA     (-1)    /* nuvem e personagem: cor sólida */
 /* As 6 faces de um bloco, uma por bit, para dizer quais desenhar:
    FACE_TOPO | FACE_BASE são só o topo e a base */
@@ -440,6 +473,13 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define INTERVALO_SPAWN    3.0f     /* s entre tentativas de surgir */
 #define DISTANCIA_SPAWN    6.0f     /* surgem a pelo menos isto do jogador */
 #define DESAPARECEM_DE_DIA 1        /* 1: somem ao amanhecer, sem deixar item */
+
+/* causas de dano do jogador (danoJogador), para a tela de morte */
+#define CAUSA_INIMIGO  0
+#define CAUSA_QUEDA    1
+#define CAUSA_FLECHA   2
+#define CAUSA_EXPLOSAO 3
+#define CAUSA_LAVA     4
 
 
 
@@ -758,7 +798,10 @@ typedef enum {
     ESTADO_MENU_PRINCIPAL,
     ESTADO_JOGANDO,
     ESTADO_PAUSADO,
-    ESTADO_INSTRUCOES
+    ESTADO_INSTRUCOES,
+    ESTADO_MORTO,                   /* tela "Você morreu" */
+    ESTADO_VITORIA,                 /* desafio cumprido */
+    ESTADO_DERROTA                  /* prazo esgotado */
 } EstadoJogo;
 
 extern EstadoJogo estadoJogo;
@@ -774,6 +817,31 @@ void movimentoInterface(int x, int y);
 static int numeroBotoesTela(void);
 static void acionaBotaoTela(int indice);
 static int pontoNoBotao(int x, int y, int indice);
+
+/*
+ * Deserto, lava e luz: blocos que emitem luz, o bioma, as plantas, a
+ * lava e os efeitos de shader. Definidos na seção DESERTO, LAVA E LUZ
+ * (e o fundo do menu em TEXTURAS E TRANSPARÊNCIA).
+ */
+void atualizaAmbiente(float dt);    /* a cada quadro de jogo, em atualiza() */
+void desenhaAmbiente(void);         /* depois do céu, antes dos opacos */
+void posProcessamento(void);        /* depois da cena 3D, antes da mão e da interface */
+void alternaVento(void);            /* tecla B */
+void desenhaFundoMenuPrincipal(void);   /* atrás do escurecimento do menu principal */
+extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
+
+/*
+ * Combate e objetivo: dano, morte, ferramentas, inimigos novos e o
+ * desafio. Definidos na seção COMBATE E OBJETIVO.
+ */
+void danoJogador(int quantidade, int causa);    /* causa: CAUSA_ */
+void atualizaCombate(float dt);     /* a cada quadro de jogo, em atualiza() */
+void desenhaMao(void);              /* ferramenta na mão, em primeira pessoa */
+void desenhaHudCombate(void);       /* por cima do jogo, em desenhaInterface() */
+void desenhaTelaFinal(void);        /* telas de morte, vitória e derrota */
+void tecladoTelaFinal(unsigned char tecla); /* teclas nessas telas */
+void alternaFerramenta(void);       /* tecla C */
+int  relogioLivre(void);            /* 0: N e T desligadas */
 
 /*
  * Mira no centro da tela e informações provisórias no título da janela
@@ -809,7 +877,7 @@ const char *nomeDoTipo(int tipo);
 /* de cor, R, G, B de cada pixel, linha por linha, de cima para baixo:*/
 /*                                                                    */
 /*   P6                                                               */
-/*   64 64          largura e altura                                  */
+/*   128 128        largura e altura                                  */
 /*   255            valor máximo de cada componente                   */
 /*   RGB RGB RGB ...                                                  */
 /*                                                                    */
@@ -825,7 +893,7 @@ unsigned char *lerPPM(const char *nome, int *l, int *a)
 
     if (f == NULL) return NULL;
     /* o teto nas medidas impede que a conta do malloc estoure com um
-       cabeçalho absurdo; o atlas tem 64 x 64 */
+       cabeçalho absurdo; o atlas tem 128 x 128 */
     if (fscanf(f, "P6 %d %d %d", l, a, &max) != 3 || max != 255 ||
         *l <= 0 || *a <= 0 || *l > 4096 || *a > 4096) {
         fclose(f);
@@ -991,6 +1059,15 @@ void carregaTexturasUI(void)
     texturaVersao = carregaUmaTexturaUI("assets/ui/ui_versao.ppm");
 }
 
+/* Fundo do menu principal, desenhado por desenhaInterface() antes do
+   escurecimento, só no menu principal. Por enquanto vazio: o fundo é a
+   cena do jogo, como na pausa. */
+float escurecimentoMenuPrincipal = 0.58f;
+
+void desenhaFundoMenuPrincipal(void)
+{
+}
+
 /* ------------------------------------------------------------------ */
 /* Células por face (atlas)                                           */
 /* Cada face de bloco tem a aparência de uma célula do atlas. A       */
@@ -1034,8 +1111,8 @@ int celulaDaFace(int tipo, int face)
 /*                                                                    */
 /*   s0 = coluna / N      t0 = linha / N      lado = 1 / N            */
 /*                                                                    */
-/* Exemplo, folha (i = 6, N = 4): coluna 2, linha 1, s de 0,50 a      */
-/* 0,75 e t de 0,25 a 0,50.                                           */
+/* Exemplo, tijolo (i = 16, N = 8): coluna 0, linha 2, s de 0 a       */
+/* 0,125 e t de 0,25 a 0,375.                                         */
 /* ------------------------------------------------------------------ */
 
 void coordenadasDaCelula(int celula, float *s0, float *t0, float *lado)
@@ -2045,7 +2122,15 @@ void corDaFace(int tipo, float brilho, float tom)
         case ZUMBI_CAMISA: r = 0.15f; g = 0.35f; b = 0.45f; break;
         case ZUMBI_CALCA:  r = 0.25f; g = 0.20f; b = 0.45f; break;
         case ZUMBI_DANO:   r = 0.90f; g = 0.15f; b = 0.15f; break;
-        default:     r = 1.00f; g = 0.00f; b = 1.00f; break;   /* rosa = tipo desconhecido */
+        case ESQUELETO_OSSO:   r = 0.86f; g = 0.85f; b = 0.80f; break;
+        case ESQUELETO_SOMBRA: r = 0.30f; g = 0.30f; b = 0.30f; break;
+        case ARCO:             r = 0.45f; g = 0.30f; b = 0.15f; break;
+        case CREEPER_PELE:     r = 0.36f; g = 0.72f; b = 0.30f; break;
+        case CREEPER_ROSTO:    r = 0.05f; g = 0.10f; b = 0.05f; break;
+        case CREEPER_PAVIO:    r = 0.95f; g = 0.95f; b = 0.95f; break;
+        case FLECHA_HASTE:     r = 0.55f; g = 0.40f; b = 0.22f; break;
+        case FLECHA_PENA:      r = 0.92f; g = 0.92f; b = 0.92f; break;
+        default:    r = 1.00f; g = 0.00f; b = 1.00f; break;   /* rosa = tipo desconhecido */
     }
 
     (void)brilho; /* a iluminação real substitui o brilho manual por face */
@@ -2862,10 +2947,44 @@ void iniciaMundo(void)
     criaItem(MACA,   13.5f, topoDaColuna(13, 10) + 1.05f, 10.5f);
 }
 
+/* terra, folha, areia, água e neve saem da barra, mas continuam no mundo
+   e podem ser quebradas */
 const int tiposItens[NUM_ITENS] = {
-    GRAMA, TERRA, PEDRA, TRONCO, FOLHA, AREIA, AGUA, NEVE, VIDRO
+    GRAMA, PEDRA, TRONCO, TABUAS, TIJOLO, ARENITO, VIDRO, CRISTAL, LANTERNA
 };
 int itemSelecionado = 0;
+
+
+/* ================================================================== */
+/* DESERTO, LAVA E LUZ                                                */
+/*                                                                    */
+/* O que o mundo ganha além do terreno: blocos que emitem luz, o      */
+/* bioma do deserto, a lava e os efeitos de shader do ambiente (vento */
+/* e distorção debaixo d'água). As funções abaixo são chamadas uma    */
+/* vez por quadro, por atualiza() e por desenha().                    */
+/* ================================================================== */
+
+
+/* a cada quadro de jogo, com o tempo de quadro */
+void atualizaAmbiente(float dt)
+{
+    (void)dt;
+}
+
+/* depois do céu e antes dos blocos, com a câmera já posicionada */
+void desenhaAmbiente(void)
+{
+}
+
+/* depois da cena 3D, sobre a imagem já desenhada */
+void posProcessamento(void)
+{
+}
+
+/* tecla B */
+void alternaVento(void)
+{
+}
 
 
 /* ================================================================== */
@@ -4185,6 +4304,65 @@ int ehNoite(void)
 
 
 /* ================================================================== */
+/* COMBATE E OBJETIVO                                                 */
+/*                                                                    */
+/* Dano e morte do jogador, ferramentas na mão, inimigos novos e o    */
+/* desafio de sobreviver às noites. As funções abaixo são chamadas    */
+/* uma vez por quadro, por atualiza(), desenha(), desenhaInterface()  */
+/* e teclado().                                                       */
+/* ================================================================== */
+
+
+/* Tira vida do jogador. Por enquanto, sem tela de morte: na vida zero,
+   ele reaparece no início. */
+void danoJogador(int quantidade, int causa)
+{
+    (void)causa;
+    vidaJogador -= quantidade;
+    tituloSujo = 1;
+    s11_dano_jogador(vidaJogador <= 0);
+    if (vidaJogador <= 0) reapareceJogador();
+}
+
+/* a cada quadro de jogo, com o tempo de quadro */
+void atualizaCombate(float dt)
+{
+    (void)dt;
+}
+
+/* em primeira pessoa, por cima da cena */
+void desenhaMao(void)
+{
+}
+
+/* por cima do jogo, na interface 2D */
+void desenhaHudCombate(void)
+{
+}
+
+/* telas de morte, vitória e derrota, sobre a cena escurecida */
+void desenhaTelaFinal(void)
+{
+}
+
+void tecladoTelaFinal(unsigned char tecla)
+{
+    (void)tecla;
+}
+
+/* tecla C */
+void alternaFerramenta(void)
+{
+}
+
+/* 1 se as teclas N e T podem mudar o relógio do dia */
+int relogioLivre(void)
+{
+    return 1;
+}
+
+
+/* ================================================================== */
 /* ÁUDIO E PARTÍCULAS (semana 11)                                     */
 /*                                                                    */
 /* Sons dos eventos do jogo (quebrar, colocar, pular, recolher,       */
@@ -4210,6 +4388,10 @@ int ehNoite(void)
 #define S11_FAISCA    2
 #define S11_RESPINGO  3
 #define S11_POEIRA    4
+#define S11_BRASA     5     /* da lanterna */
+#define S11_LAVA      6     /* faíscas e bolhas da lava */
+#define S11_EXPLOSAO  7     /* do creeper */
+#define S11_RASTRO    8     /* atrás da flecha */
 
 typedef struct {
     float x, y, z, vx, vy, vz, vida, total, tamanho, r, g, b, alpha;
@@ -4371,7 +4553,20 @@ static void emitir(int tipo, float x, float y, float z, int n, float r, float g,
                                     q->vy = s11entre(1.7f, 3.5f); q->alpha = .8f; }
         if (tipo == S11_POEIRA)   { q->total = q->vida = s11entre(.3f, .7f); q->tamanho = .075f;
                                     q->vy = s11entre(.15f, .5f); q->alpha = .8f; q->vx *= .75f; q->vz *= .75f; }
+        switch (tipo) {             /* provisórios: cada um é ajustado por quem o usa */
+            case S11_BRASA:    q->vx *= .1f; q->vz *= .1f; q->vy = s11entre(.2f, .5f); q->tamanho = .03f; break;
+            case S11_LAVA:     q->vx *= .3f; q->vz *= .3f; q->tamanho = .05f; break;
+            case S11_EXPLOSAO: q->tamanho = s11entre(.2f, .4f); break;
+            case S11_RASTRO:   q->vx = q->vy = q->vz = 0; q->tamanho = .03f; q->alpha = .6f; break;
+        }
     }
+}
+
+/* partículas que somam luz em vez de misturar (ver s11_draw_transparente) */
+static int particulaAditiva(int tipo)
+{
+    return tipo == S11_FAISCA || tipo == S11_BRASA || tipo == S11_LAVA ||
+           tipo == S11_EXPLOSAO;
 }
 
 /* cor dos fragmentos e da poeira de cada material */
@@ -4485,7 +4680,8 @@ void s11_update(float dt, float x, float y, float z, float cx, float cy, float c
 
         q->vida -= dt;
         if (q->vida <= 0) { q->vivo = 0; continue; }
-        if (q->tipo == S11_FRAGMENTO || q->tipo == S11_RESPINGO) q->vy -= gravidade * dt;
+        if (q->tipo == S11_FRAGMENTO || q->tipo == S11_RESPINGO || q->tipo == S11_LAVA)
+            q->vy -= gravidade * dt;
         if (q->tipo == S11_POEIRA) q->vy -= .9f * dt;
         q->x += q->vx * dt; q->y += q->vy * dt; q->z += q->vz * dt;
         if (q->tipo == S11_FUMACA) q->tamanho += .13f * dt;
@@ -4547,7 +4743,7 @@ void s11_draw_transparente(int i)
     glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_CURRENT_BIT | GL_TEXTURE_BIT);
     glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glDisable(GL_CULL_FACE); glDisable(GL_ALPHA_TEST);
     glEnable(GL_DEPTH_TEST); glEnable(GL_BLEND); glDepthMask(GL_FALSE);
-    glBlendFunc(GL_SRC_ALPHA, particulas[i].tipo == S11_FAISCA ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFunc(GL_SRC_ALPHA, particulaAditiva(particulas[i].tipo) ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
     desenhaParticula(&particulas[i]);
     glPopAttrib();
 }
@@ -4599,6 +4795,10 @@ static int materialDeApoio(void)
         }
     return VAZIO;
 }
+
+/* --- deserto, lava e luz --- */
+
+/* --- combate e objetivo --- */
 
 
 /* ================================================================== */
@@ -4666,6 +4866,13 @@ void teclado(unsigned char tecla, int x, int y)
         return;
     }
 
+    if (estadoJogo == ESTADO_MORTO || estadoJogo == ESTADO_VITORIA ||
+        estadoJogo == ESTADO_DERROTA) {
+        tecladoTelaFinal(tecla);
+        glutPostRedisplay();
+        return;
+    }
+
     switch (tolower(tecla)) {               /* evento: para as ações discretas */
         case 27:  abreMenu(); break;        /* ESC: menu de pausa */
         case '1': case '2': case '3': case '4': case '5':
@@ -4707,10 +4914,18 @@ void teclado(unsigned char tecla, int x, int y)
         case '+': case '=': mudaZoom(+1); break;    /* '=' é o + sem Shift */
         case '-': case '_': mudaZoom(-1); break;
         case 't':                           /* ciclo de dia e noite rápido */
+            if (!relogioLivre()) break;
             duracaoCiclo = (duracaoCiclo > 60.0f) ? 20.0f : 180.0f;
             break;
         case 'n':                           /* pula para a noite ou para o dia */
+            if (!relogioLivre()) break;
             anguloSol = ehNoite() ? 18.0f : 216.0f;
+            break;
+        case 'b':                           /* folhas e plantas ao vento */
+            alternaVento();
+            break;
+        case 'c':                           /* mão, picareta ou espada */
+            alternaFerramenta();
             break;
         case 'x':                           /* atlas / texturas procedurais */
             usaTexturasProcedurais = !usaTexturasProcedurais;
@@ -4855,9 +5070,7 @@ void cliqueMouse(int botao, int estado, int x, int y)
 {
     if (estado != GLUT_DOWN) return;
 
-    if (estadoJogo == ESTADO_MENU_PRINCIPAL ||
-        estadoJogo == ESTADO_PAUSADO ||
-        estadoJogo == ESTADO_INSTRUCOES) {
+    if (estadoJogo != ESTADO_JOGANDO) {     /* menus e telas finais */
         if (botao == GLUT_LEFT_BUTTON) {
             int i;
 
@@ -5043,6 +5256,15 @@ void atualiza(void)
     dtDoQuadro = 0.0f;
     atualizaJogo();
     if (estadoJogo != ESTADO_JOGANDO || modoDemonstracao) {
+        s11_audio_pause();
+        return;
+    }
+
+    /* mundo (luzes, lava, vento) e combate (dano, ferramentas, desafio);
+       dtDoQuadro é 0 se o jogo não avançou neste quadro */
+    atualizaAmbiente(dtDoQuadro);
+    atualizaCombate(dtDoQuadro);
+    if (estadoJogo != ESTADO_JOGANDO) {     /* o combate pode ter acabado o jogo */
         s11_audio_pause();
         return;
     }
@@ -5586,9 +5808,7 @@ static void desenhaInformacoes(void)
 
 void movimentoInterface(int x, int y)
 {
-    if (estadoJogo == ESTADO_MENU_PRINCIPAL ||
-        estadoJogo == ESTADO_PAUSADO ||
-        estadoJogo == ESTADO_INSTRUCOES) {
+    if (estadoJogo != ESTADO_JOGANDO) {     /* menus e telas finais */
         int i;
         for (i = 0; i < numeroBotoesTela(); i++)
             if (pontoNoBotao(x, y, i)) {
@@ -5606,15 +5826,26 @@ void desenhaInterface(void)
         desenhaBarraItens();
         desenhaCoracoes();
         desenhaInformacoes();
+        desenhaHudCombate();
         return;
     }
+
+    if (estadoJogo == ESTADO_MENU_PRINCIPAL)
+        desenhaFundoMenuPrincipal();
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(0.0f, 0.0f, 0.0f,
-              estadoJogo == ESTADO_MENU_PRINCIPAL ? 0.58f : 0.50f);
+              estadoJogo == ESTADO_MENU_PRINCIPAL ? escurecimentoMenuPrincipal
+                                                  : 0.50f);
     retangulo(0, 0, larguraJanela, alturaJanela);
     glDisable(GL_BLEND);
+
+    if (estadoJogo == ESTADO_MORTO || estadoJogo == ESTADO_VITORIA ||
+        estadoJogo == ESTADO_DERROTA) {
+        desenhaTelaFinal();
+        return;
+    }
 
     if (estadoJogo == ESTADO_INSTRUCOES) {
         desenhaInstrucoes();
@@ -5684,6 +5915,21 @@ const char *nomeDoTipo(int tipo)
         case ZUMBI_PELE: return "Carne";
         case PLANTA: return "Muda";
         case MACA:   return "Maca";
+        case ARENITO:  return "Arenito";
+        case CACTO:    return "Cacto";
+        case TABUAS:   return "Tabuas";
+        case TIJOLO:   return "Tijolo";
+        case CRISTAL:  return "Cristal";
+        case LANTERNA: return "Lanterna";
+        case LAVA:     return "Lava";
+        case AGUA:     return "Agua";
+        case CAPIM:        return "Capim";
+        case FLOR_AMARELA: return "Flor amarela";
+        case ARBUSTO_SECO: return "Arbusto seco";
+        case ESQUELETO_OSSO: return "Osso";
+        case ARCO:           return "Arco";
+        case FLECHA_HASTE:   return "Flecha";
+        case CREEPER_PELE:   return "Polvora";
         default:     return "?";
     }
 }
@@ -5769,6 +6015,7 @@ void desenha(void)
         posicionaCamera();
         atualizaCeuELuz();                  /* luz e cores, depois do gluLookAt */
         desenhaDomo();                      /* primeiro, sem profundidade */
+        desenhaAmbiente();                  /* luzes dos blocos, depois do gluLookAt */
 
         /* opacos antes dos semitransparentes: a mistura precisa do que
            está atrás já no buffer, e isso inclui o personagem */
@@ -5782,6 +6029,8 @@ void desenha(void)
         desenhaAgua();                      /* superfície da água (listas) */
         desenhaTransparentes();             /* vidro, partículas e fogueira */
         desenhaContorno();                  /* depois da cena, por cima */
+        posProcessamento();                 /* efeitos sobre a imagem da cena */
+        desenhaMao();                       /* por cima da cena, sem distorção */
     }
 
     /* interface 2D (semana 10): mira, barra e menus, por cima de tudo */
