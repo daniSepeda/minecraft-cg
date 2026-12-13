@@ -154,8 +154,13 @@
 typedef int ma_result;
 typedef struct { int sem_audio; } ma_engine;
 typedef struct { int sem_audio; } ma_sound;
+typedef struct { int sem_audio; } ma_sound_group;
+static ma_result ma_sound_group_init(ma_engine *m, unsigned f, ma_sound_group *p, ma_sound_group *g) { (void)m; (void)f; (void)p; (void)g; return -1; }
+static void ma_sound_group_set_volume(ma_sound_group *g, float v) { (void)g; (void)v; }
+static void ma_sound_group_uninit(ma_sound_group *g) { (void)g; }
 static ma_result ma_engine_init(void *o, ma_engine *m) { (void)o; (void)m; return -1; }
 static void ma_engine_uninit(ma_engine *m) { (void)m; }
+static ma_result ma_engine_set_volume(ma_engine *m, float v) { (void)m; (void)v; return -1; }
 static ma_result ma_engine_play_sound(ma_engine *m, const char *f, void *x) { (void)m; (void)f; (void)x; return -1; }
 static ma_result ma_sound_init_from_file(ma_engine *m, const char *f, unsigned a, void *b, void *c, ma_sound *s) { (void)m; (void)f; (void)a; (void)b; (void)c; (void)s; return -1; }
 static void ma_sound_set_looping(ma_sound *m, int b) { (void)m; (void)b; }
@@ -175,6 +180,23 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #endif
 
 #define PI 3.14159265f
+/* ------------------------------------------------------------------ */
+/* Volumes dos sons. VOLUME_GERAL multiplica TODOS os sons do jogo    */
+/* (o volume do motor da miniaudio). Os outros são o volume de cada   */
+/* som antes dessa multiplicação; os sons curtos que não têm volume   */
+/* próprio (quebrar, colocar, dano) tocam com 1. Valores acima        */
+/* de 1 amplificam: servem para o vento e a lava se destacarem com o  */
+/* volume geral baixo. O que se ouve é volume x VOLUME_GERAL.         */
+/* ------------------------------------------------------------------ */
+#define VOLUME_GERAL      0.30f  /* todos os sons */
+#define VOLUME_PASSOS     0.20f  /* passos, pulos e respingos ao andar */
+#define VOLUME_DIA        0.10f /* ambiente de dia */
+#define VOLUME_NOITE      0.10f /* ambiente de noite */
+#define VOLUME_AGUA       0.30f /* água mais próxima (posicional) */
+#define VOLUME_FOGUEIRA   0.15f /* fogueira do início (posicional) */
+#define VOLUME_VENTO      0.25f /* vento, dentro do deserto */
+#define VOLUME_VENTO_NOITE 0.15f /* a mais no vento, à noite */
+#define VOLUME_LAVA       4.20f /* lava mais próxima (posicional) */
 #define INFINITO 1e30f          /* "nunca": distância de um eixo paralelo ao raio */
 
 /* Modos didáticos opcionais para a demonstração da Semana 10.
@@ -333,6 +355,7 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define CANAL_RUINA     3u    /* onde fica a ruína de cada região */
 #define CANAL_PAREDE    4u    /* altura e material de cada pedaço de parede */
 #define CANAL_CACTO     5u    /* altura de cada cacto */
+#define CANAL_LAGO      6u    /* onde fica o lago de lava de cada região */
 
 /* ------------------------------------------------------------------ */
 /* Biomas. Um segundo ruído, bem mais esticado que o do relevo, diz   */
@@ -349,9 +372,11 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define DESLOCA_BIOMA_X   60      /* na semente 35, o deserto começa a ~18
                                      blocos a oeste do início */
 #define PROB_CACTO        0.012f
-#define LADO_REGIAO_RUINA 40      /* no máximo uma ruína por região de 40 x 40 */
-#define PROB_RUINA        0.6f    /* chance de a região ter a ruína */
+#define LADO_REGIAO_RUINA 64      /* no máximo uma ruína por região de 64 x 64 */
+#define PROB_RUINA        0.45f   /* chance de a região ter a ruína */
 #define RAIO_RUINA        2       /* ruína de 5 x 5 (cabe em MARGEM_COPA) */
+#define LADO_REGIAO_LAGO  56      /* no máximo um lago de lava por região */
+#define PROB_LAGO         0.50f   /* chance de a região ter o lago */
 
 /* ------------------------------------------------------------------ */
 /* Atlas de texturas                                                  */
@@ -610,8 +635,8 @@ extern float anguloDemonstracao;
 static GLuint texturasBlocos[NUM_TIPOS] = {0};
 static int usaTexturasProcedurais = 0;  /* tecla X; 0: atlas */
 extern float brilhoDoCeu;
-static GLuint programaAgua = 0, programaFogo = 0;
-static GLint tempoAguaLoc = -1, tempoFogoLoc = -1, luzAguaLoc = -1;
+static GLuint programaAgua = 0, programaFogo = 0, programaLava = 0;
+static GLint tempoAguaLoc = -1, tempoFogoLoc = -1, luzAguaLoc = -1, tempoLavaLoc = -1;
 static int shadersDisponiveis = 0;
 static int emissaoDemo = 0;
 static int texturaDoBloco(int tipo);
@@ -864,8 +889,11 @@ int  celulaDaPlanta(int tipo);      /* célula do atlas de cada planta */
 extern int fontesDeLuzSujas;        /* 1: refazer a lista das fontes de luz */
 void s11_brasa(float x, float y, float z);  /* brasa que sobe da lanterna */
 void s11_vento(float alvo, float dt);        /* volume do vento do deserto */
-void s11_vento_pausa(void);                 /* silencia o vento fora do jogo */
-void s11_vento_fim(void);                   /* libera o som do vento */
+void s11_lava_som(float x, float y, float z);   /* fonte do borbulhar; NAN: longe */
+void s11_lava(float x, float y, float z);   /* faísca ou bolha da lava */
+void s11_deserto_pausa(void);               /* silencia vento e lava fora do jogo */
+void s11_deserto_fim(void);                 /* libera os sons do vento e da lava */
+extern float fatorMovimento;        /* 1 normal; menor dentro da lava */
 extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
 
 /*
@@ -1149,6 +1177,7 @@ int celulaDaFace(int tipo, int face)
         case TIJOLO:   return CEL_TIJOLO;
         case ARGILA:   return CEL_ARGILA;
         case LANTERNA: return CEL_LANTERNA;
+        case LAVA:     return CEL_LAVA;
         default:    return SEM_TEXTURA;
     }
 }
@@ -1501,6 +1530,9 @@ static void desenhaBlocosDoPedaco(Pedaco *p, int passada)
                 if (passadaDoBloco(tipo) != passada)
                     continue;
 
+                if (tipo == LAVA && programaLava)   /* lavaDoPedaco */
+                    continue;
+
                 if (ehPlanta(tipo))
                     desenhaPlanta(x0 + lx, y, z0 + lz, celulaDaPlanta(tipo));
                 else
@@ -1508,6 +1540,26 @@ static void desenhaBlocosDoPedaco(Pedaco *p, int passada)
             }
 }
 #endif
+
+/* Faces visíveis da lava do pedaço p. A lava é opaca para as faces
+   ocultas (esconde os vizinhos e as faces entre dois blocos de lava),
+   mas sai da lista opaca quando há shader: estas faces são desenhadas
+   à parte, com o programa da lava ligado (desenhaLava). */
+static void lavaDoPedaco(Pedaco *p)
+{
+    int lx, y, lz, faces;
+
+    glBegin(GL_QUADS);
+    for (lx = 0; lx < LADO_PEDACO; lx++)
+        for (y = 0; y < ALTURA_MUNDO; y++)
+            for (lz = 0; lz < LADO_PEDACO; lz++) {
+                int x = p->px * LADO_PEDACO + lx, z = p->pz * LADO_PEDACO + lz;
+                if (p->blocos[lx][y][lz] != LAVA) continue;
+                faces = facesVisiveis(x, y, z);
+                if (faces) facesDoBloco(LAVA, 1.0f, faces, (float)x, (float)y, (float)z);
+            }
+    glEnd();
+}
 
 /* Superfície da água do pedaço p (água sem água em cima), subdividida
    em 4 x 4 para as ondas do shader. Só a geometria: o programa GLSL é
@@ -1553,6 +1605,7 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
         int aberto = 0;                     /* já houve glBegin deste tipo? */
 
         if (passadaDoBloco(tipo) != passada) continue;
+        if (tipo == LAVA && programaLava) continue;     /* lavaDoPedaco */
 
         for (lx = 0; lx < LADO_PEDACO; lx++)
             for (y = 0; y < ALTURA_MUNDO; y++)
@@ -1586,11 +1639,12 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
     }
 }
 
-/* Grava as três listas do pedaço p: passada opaca, passada de recorte
-   e superfície da água. GL_COMPILE só grava, não desenha. */
+/* Grava as quatro listas do pedaço p: passada opaca, passada de
+   recorte, superfície da água e faces da lava. GL_COMPILE só grava,
+   não desenha. */
 static void gravaListas(Pedaco *p)
 {
-    if (p->listas == 0) p->listas = glGenLists(3);  /* reaproveitadas */
+    if (p->listas == 0) p->listas = glGenLists(4);  /* reaproveitadas */
 
     glNewList(p->listas + PASSADA_OPACA, GL_COMPILE);
     desenhaAgrupadoDoPedaco(p, PASSADA_OPACA);
@@ -1602,6 +1656,10 @@ static void gravaListas(Pedaco *p)
 
     glNewList(p->listas + 2, GL_COMPILE);
     superficieAguaDoPedaco(p);
+    glEndList();
+
+    glNewList(p->listas + 3, GL_COMPILE);
+    lavaDoPedaco(p);
     glEndList();
 
     p->sujo = 0;
@@ -1915,6 +1973,8 @@ void aplicaMaterial(int tipo)
         brilho = 18.0f;
     } else if (tipo == LANTERNA) {
         emissao[0] = 0.75f; emissao[1] = 0.55f; emissao[2] = 0.30f;
+    } else if (tipo == LAVA) {              /* sem shader: clara pela emissão */
+        emissao[0] = 0.95f; emissao[1] = 0.45f; emissao[2] = 0.12f;
     } else if (tipo == NUVEM) {
         especular[0] = especular[1] = especular[2] = 0.18f;
         brilho = 18.0f;
@@ -2138,8 +2198,34 @@ static void inicializaShaders(void)
         " float a=f*(1.0-vUV.y)*p;"
         " vec3 c=mix(vec3(1.0,0.08,0.01),vec3(1.0,0.88,0.12),1.0-vUV.y);"
         " gl_FragColor=vec4(c,a); }\n";
+    /* Lava: a cor vem só do tempo e da posição no mundo, sem as luzes,
+       por isso continua clara à noite. A posição é arredondada para a
+       grade de 16 x 16 texels do bloco, para o brilho andar em pixels,
+       como nas texturas do atlas. Soma de senos em direções diferentes
+       e velocidades diferentes: manchas que se deslocam e se misturam.
+       A neblina do pipeline fixo é refeita aqui (gl_Fog, linear), para a
+       lava sumir na distância junto com o resto. */
+    const char *vertLava=
+        "#version 120\n varying vec3 vPos; void main(){ vPos=gl_Vertex.xyz;"
+        " vec4 olho=gl_ModelViewMatrix*gl_Vertex; gl_FogFragCoord=length(olho.xyz);"
+        " gl_Position=gl_ProjectionMatrix*olho; }\n";
+    const char *fragLava=
+        "#version 120\n uniform float uTempo; varying vec3 vPos; void main(){"
+        " vec2 p=vPos.xz+vec2(vPos.y*0.7,-vPos.y*0.4);"
+        " p=(floor(p*16.0)+0.5)/16.0;"
+        " float n=sin(p.x*3.1+uTempo*0.9)*sin(p.y*2.7-uTempo*0.7)"
+        "        +0.5*sin((p.x+p.y)*5.3+uTempo*1.7)"
+        "        +0.25*sin(p.x*9.1-p.y*7.3+uTempo*2.3);"
+        " n=n*0.33+0.5;"
+        " vec3 c=mix(vec3(0.50,0.06,0.02),vec3(1.0,0.42,0.04),smoothstep(0.25,0.65,n));"
+        " c=mix(c,vec3(1.0,0.88,0.35),smoothstep(0.78,0.97,n));"
+        " float f=clamp((gl_Fog.end-gl_FogFragCoord)*gl_Fog.scale,0.0,1.0);"
+        " gl_FragColor=vec4(mix(gl_Fog.color.rgb,c,f),1.0); }\n";
     programaAgua=criaPrograma(vertAgua,fragAgua);
     programaFogo=criaPrograma(vertFogo,fragFogo);
+    programaLava=criaPrograma(vertLava,fragLava);
+    if (programaLava) tempoLavaLoc=glGetUniformLocation(programaLava,"uTempo");
+    else fprintf(stderr,"Aviso: shader da lava indisponivel; lava sem animacao.\n");
     if (programaAgua && programaFogo) {
         tempoAguaLoc=glGetUniformLocation(programaAgua,"uTempo");
         luzAguaLoc=glGetUniformLocation(programaAgua,"uLuz");
@@ -2168,6 +2254,25 @@ static void desenhaAgua(void)
 #endif
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glUseProgram(0); glEnable(GL_LIGHTING);
+}
+
+/* Faces da lava, com o programa da lava. A lava é opaca: escreve na
+   profundidade como os outros blocos, então a ordem não importa. */
+static void desenhaLava(void)
+{
+    int k;
+    if (!programaLava) return;              /* sem shader: vai na lista opaca */
+    glUseProgram(programaLava);
+    glUniform1f(tempoLavaLoc, glutGet(GLUT_ELAPSED_TIME) / 1000.0f);
+    for (k = 0; k < MAX_PEDACOS; k++) if (pedacos[k].ativo) {
+#if USA_LISTAS
+        if (pedacos[k].sujo) gravaListas(&pedacos[k]);
+        glCallList(pedacos[k].listas + 3);
+#else
+        lavaDoPedaco(&pedacos[k]);
+#endif
+    }
+    glUseProgram(0);
 }
 
 static void desenhaFogo(void)
@@ -2835,6 +2940,127 @@ void ruinaEm(int x, int z)
 }
 
 /* ------------------------------------------------------------------ */
+/* Lagos de lava. Como as ruínas: regiões de LADO_REGIAO_LAGO, cada   */
+/* uma sorteia um lugar, o tamanho (3 a 6 blocos em x e em z) e se    */
+/* tem o lago. Ele só fica onde é tudo deserto, quase plano (desnível */
+/* de até 2) e longe das ruínas.                                      */
+/*                                                                    */
+/* A lava tem UM bloco de profundidade, no lugar do topo da coluna:   */
+/* quem cai nela consegue pular para fora (o pulo sobe 1,22 bloco).   */
+/* Os cantos dos lagos de 4 ou mais são cortados, para não ficarem    */
+/* retângulos. Visto de lado, na altura h da lava:                    */
+/*                                                                    */
+/*      P L L L L P        P  borda de pedra, em volta de todo o lago */
+/*      P P P P P P        L  lava                                    */
+/*      . . . . . .           embaixo, pedra até o chão               */
+/*                                                                    */
+/* A lava nunca fica com ar embaixo ou do lado: o fundo e a borda são */
+/* de pedra, completados para baixo até o terreno.                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct { int x0, z0, largura, fundo, h; } Lago;
+
+static int regiaoDoLago(int c)
+{
+    return c >= 0 ? c / LADO_REGIAO_LAGO : (c + 1) / LADO_REGIAO_LAGO - 1;
+}
+
+/* 1 se a coluna (dx, dz) do lago faz parte dele (cantos cortados) */
+static int dentroDoLago(const Lago *l, int dx, int dz)
+{
+    int canto = (dx == 0 || dx == l->largura - 1) && (dz == 0 || dz == l->fundo - 1);
+    return !(canto && l->largura >= 4 && l->fundo >= 4);
+}
+
+/* 1 se a região (rx, rz) tem lago; os dados dele vão em *l */
+static int lagoDaRegiao(int rx, int rz, Lago *l)
+{
+    int util = LADO_REGIAO_LAGO - 12, dx, dz, i, cx, cz;
+
+    if (espalha(rx, rz, CANAL_LAGO) >= PROB_LAGO) return 0;
+    l->largura = 3 + (int)(espalha(rx + 3, rz, CANAL_LAGO) * 4.0f);   /* 3 a 6 */
+    l->fundo   = 3 + (int)(espalha(rx, rz + 3, CANAL_LAGO) * 4.0f);
+    l->x0 = rx * LADO_REGIAO_LAGO + 6 + (int)(espalha(rx + 7, rz, CANAL_LAGO) * util);
+    l->z0 = rz * LADO_REGIAO_LAGO + 6 + (int)(espalha(rx, rz + 7, CANAL_LAGO) * util);
+    l->h  = alturaDoTerreno(l->x0 + l->largura / 2, l->z0 + l->fundo / 2);
+    if (l->h <= NIVEL_AGUA + FAIXA_AREIA) return 0;
+
+    for (dx = -1; dx <= l->largura; dx++)          /* o lago e a borda */
+        for (dz = -1; dz <= l->fundo; dz++) {
+            int x = l->x0 + dx, z = l->z0 + dz;
+            if (biomaEm(x, z) != BIOMA_DESERTO) return 0;
+            if (abs(alturaDoTerreno(x, z) - l->h) > 2) return 0;
+        }
+    for (i = 0; i < 4; i++) {                       /* nenhuma ruína perto */
+        int qx = l->x0 + (i & 1 ? l->largura + 6 : -6);
+        int qz = l->z0 + (i & 2 ? l->fundo + 6 : -6);
+        if (ruinaDaRegiao(regiaoDe(qx), regiaoDe(qz), &cx, &cz) &&
+            cx >= l->x0 - 6 && cx <= l->x0 + l->largura + 6 &&
+            cz >= l->z0 - 6 && cz <= l->z0 + l->fundo + 6)
+            return 0;
+    }
+    return 1;
+}
+
+/* 1 se a coluna (dx, dz) é da borda: fora do lago, encostada nele
+   (também na diagonal, para a borda fechar nos cantos) */
+static int bordaDoLago(const Lago *l, int dx, int dz)
+{
+    int a, b;
+
+    if (dx >= 0 && dx < l->largura && dz >= 0 && dz < l->fundo &&
+        dentroDoLago(l, dx, dz))
+        return 0;                           /* é lava */
+    for (a = dx - 1; a <= dx + 1; a++)
+        for (b = dz - 1; b <= dz + 1; b++)
+            if (a >= 0 && a < l->largura && b >= 0 && b < l->fundo &&
+                dentroDoLago(l, a, b))
+                return 1;
+    return 0;
+}
+
+/* Põe um lago: lava na altura h, com pedra embaixo, completada para
+   baixo até o terreno, e nada por cima (tira cactos, arbustos e a areia
+   que sobrava acima de h). Na borda, a pedra vai da altura h até o topo
+   da coluna: onde o terreno é mais alto, a borda sobe com ele, e a lava
+   nunca encosta na areia. */
+static void lagoEm(const Lago *l)
+{
+    int dx, dz, y;
+
+    for (dx = -1; dx <= l->largura; dx++)
+        for (dz = -1; dz <= l->fundo; dz++) {
+            int x = l->x0 + dx, z = l->z0 + dz, topo;
+            int lava = dx >= 0 && dx < l->largura && dz >= 0 && dz < l->fundo &&
+                       dentroDoLago(l, dx, dz);
+            if (!lava && !bordaDoLago(l, dx, dz)) continue;
+            topo = alturaDoTerreno(x, z);
+            for (y = topo + 1; y < l->h; y++) colocaBloco(PEDRA, x, y, z);
+            colocaBloco(PEDRA, x, l->h - 1, z);             /* fundo */
+            if (lava) {
+                colocaBloco(LAVA, x, l->h, z);
+                for (y = l->h + 1; y <= l->h + 4; y++) colocaBloco(VAZIO, x, y, z);
+            } else {
+                int alto = topo > l->h ? topo : l->h;
+                for (y = l->h; y <= alto; y++) colocaBloco(PEDRA, x, y, z);
+                for (y = alto + 1; y <= alto + 3; y++) colocaBloco(VAZIO, x, y, z);
+            }
+        }
+}
+
+/* os lagos que tocam o pedaço com canto (x0, z0): basta olhar as
+   regiões que cruzam o pedaço, com folga do tamanho máximo do lago */
+static void lagosDoPedaco(int x0, int z0)
+{
+    int rx, rz;
+    Lago l;
+
+    for (rx = regiaoDoLago(x0 - 7); rx <= regiaoDoLago(x0 + LADO_PEDACO + 7); rx++)
+        for (rz = regiaoDoLago(z0 - 7); rz <= regiaoDoLago(z0 + LADO_PEDACO + 7); rz++)
+            if (lagoDaRegiao(rx, rz, &l)) lagoEm(&l);
+}
+
+/* ------------------------------------------------------------------ */
 /* Vegetação: decide, só pela posição e pela semente, o que nasce na  */
 /* coluna (x, z). Só na grama: nem na areia, nem na neve. Usa o canal */
 /* da vegetação, independente do relevo.                              */
@@ -3190,6 +3416,10 @@ void geraPedaco(Pedaco *p, int px, int pz)
         }
 #endif
 
+#if !DEMO_PCG_RAND
+    lagosDoPedaco(x0, z0);          /* depois da vegetação: tira o que nasceu ali */
+#endif
+
     cenarioFixo();                                          /* 4 */
 
     for (i = 0; i < numAlteracoes; i++)                     /* 5 */
@@ -3398,6 +3628,9 @@ static void refazFontesDeLuz(void)
                 for (lz = 0; lz < LADO_PEDACO; lz++) {
                     int tipo = p->blocos[lx][y][lz];
                     if (!emiteLuz(tipo) || numFontesDeLuz >= MAX_FONTES_LUZ) continue;
+                    /* da lava, só a superfície */
+                    if (tipo == LAVA && y + 1 < ALTURA_MUNDO &&
+                        p->blocos[lx][y + 1][lz] == LAVA) continue;
                     fontesDeLuz[numFontesDeLuz].x = p->px * LADO_PEDACO + lx;
                     fontesDeLuz[numFontesDeLuz].y = y;
                     fontesDeLuz[numFontesDeLuz].z = p->pz * LADO_PEDACO + lz;
@@ -3445,17 +3678,93 @@ static int fontesMaisProximas(int escolhidas[LUZES_DE_BLOCO])
     return n;
 }
 
-/* a cada quadro de jogo, com o tempo de quadro: brasas das lanternas */
+/* ------------------------------------------------------------------ */
+/* Lava e personagem. Com os pés ou o corpo numa célula de lava:      */
+/*                                                                    */
+/*   - o passo fica mais curto (fatorMovimento, lido em atualizaJogo) */
+/*   - a cada INTERVALO_DANO_LAVA, perde DANO_LAVA de vida            */
+/*     (danoJogador, com a causa CAUSA_LAVA)                          */
+/*   - solta faíscas em volta do personagem                           */
+/*                                                                    */
+/* As faíscas e o som da lava vêm da lista das fontes de luz: só as   */
+/* superfícies entram nela, e já sabemos onde estão.                  */
+/* ------------------------------------------------------------------ */
+
+#define FATOR_LAVA          0.35f   /* fração da velocidade dentro da lava */
+#define DANO_LAVA           2       /* um coração */
+#define INTERVALO_DANO_LAVA 0.5f    /* s entre um dano e outro */
+#define INTERVALO_BOLHA     0.12f   /* s entre faíscas da lava */
+#define RAIO_LAVA           14.0f   /* faíscas e som só até esta distância */
+
+float fatorMovimento = 1.0f;
+
+/* 1 se a caixa do personagem encosta numa célula de lava */
+static int jogadorNaLava(void)
+{
+    int x = (int)floorf(jogadorX), z = (int)floorf(jogadorZ);
+    return blocoNoMundo(x, (int)floorf(jogadorY + 0.1f), z) == LAVA ||
+           blocoNoMundo(x, (int)floorf(jogadorY + 1.0f), z) == LAVA;
+}
+
+static void atualizaLava(float dt)
+{
+    static float acumuladorDano = 0.0f, acumuladorBolha = 0.0f;
+    float melhor = RAIO_LAVA * RAIO_LAVA, sx = NAN, sy = NAN, sz = NAN;
+    int i, sorteio = -1, perto = 0;
+
+    if (jogadorNaLava()) {
+        fatorMovimento = FATOR_LAVA;
+        acumuladorDano += dt;
+        if (acumuladorDano >= INTERVALO_DANO_LAVA) {
+            acumuladorDano -= INTERVALO_DANO_LAVA;
+            s11_lava(jogadorX, jogadorY + 0.4f, jogadorZ);
+            danoJogador(DANO_LAVA, CAUSA_LAVA);
+        }
+    } else {
+        fatorMovimento = 1.0f;
+        acumuladorDano = INTERVALO_DANO_LAVA;   /* o primeiro dano é imediato */
+    }
+
+    /* a superfície mais próxima (som) e uma sorteada entre as próximas
+       (faísca); a contagem vira o sorteio por "reservatório": a k-ésima
+       candidata substitui a escolhida com chance 1/k */
+    for (i = 0; i < numFontesDeLuz; i++) {
+        const FonteLuz *f = &fontesDeLuz[i];
+        float dx, dy, dz, d;
+        if (f->tipo != LAVA) continue;
+        dx = f->x + 0.5f - jogadorX; dy = f->y + 1.0f - jogadorY; dz = f->z + 0.5f - jogadorZ;
+        d = dx * dx + dy * dy + dz * dz;
+        if (d >= RAIO_LAVA * RAIO_LAVA) continue;
+        if (d < melhor) { melhor = d; sx = f->x + 0.5f; sy = f->y + 1.0f; sz = f->z + 0.5f; }
+        perto++;
+        if (espalha(perto, (int)(acumuladorBolha * 1000.0f) + i, CANAL_LAGO) * perto < 1.0f)
+            sorteio = i;
+    }
+    s11_lava_som(sx, sy, sz);
+
+    acumuladorBolha += dt;
+    if (acumuladorBolha >= INTERVALO_BOLHA) {
+        acumuladorBolha -= INTERVALO_BOLHA;
+        if (sorteio >= 0) {
+            const FonteLuz *f = &fontesDeLuz[sorteio];
+            s11_lava(f->x + 0.5f, f->y + 1.0f, f->z + 0.5f);
+        }
+    }
+}
+
+/* a cada quadro de jogo, com o tempo de quadro: brasas das lanternas,
+   vento do deserto e lava */
 void atualizaAmbiente(float dt)
 {
     static float acumulador = 0.0f;
     int i;
 
     if (fontesDeLuzSujas) refazFontesDeLuz();
+    atualizaLava(dt);
 
     /* vento: forte no deserto, um pouco mais à noite */
     s11_vento(biomaEm((int)floorf(jogadorX), (int)floorf(jogadorZ)) == BIOMA_DESERTO
-              ? 0.30f + 0.10f * ehNoite() : 0.0f, dt);
+              ? VOLUME_VENTO + VOLUME_VENTO_NOITE * ehNoite() : 0.0f, dt);
 
     acumulador += dt;
     if (acumulador < INTERVALO_BRASA) return;
@@ -3475,9 +3784,11 @@ void atualizaAmbiente(float dt)
 void desenhaAmbiente(void)
 {
     static const GLfloat lanterna[] = { 1.00f, 0.72f, 0.38f, 1.0f };
-    static const GLfloat lava[]     = { 1.00f, 0.45f, 0.12f, 1.0f };
+    static const GLfloat lava[]     = { 0.80f, 0.34f, 0.09f, 1.0f };  /* várias juntas */
     static const GLfloat nada[]     = { 0.0f, 0.0f, 0.0f, 1.0f };
     int escolhidas[LUZES_DE_BLOCO], n, i;
+
+    desenhaLava();                          /* opaca: a ordem não importa */
 
     if (fontesDeLuzSujas) refazFontesDeLuz();
     n = fontesMaisProximas(escolhidas);
@@ -3562,7 +3873,7 @@ int blocoSolido(int x, int y, int z)
     if (!pedacoEm(pedacoDe(x), pedacoDe(z))) return 1;  /* não gerado */
 
     tipo = blocoNoMundo(x, y, z);
-    return tipo != VAZIO && tipo != AGUA && !ehPlanta(tipo);
+    return tipo != VAZIO && tipo != AGUA && tipo != LAVA && !ehPlanta(tipo);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4171,10 +4482,10 @@ int  inimigoMirado = -1;
 /* face foi atingida. Células fora da matriz são só atravessadas.     */
 /* ------------------------------------------------------------------ */
 
-/* A água não é alvo: o raio passa por ela, como no Minecraft */
+/* A água e a lava não são alvo: o raio passa por elas, como no Minecraft */
 int blocoSelecionavel(int tipo)
 {
-    return tipo != VAZIO && tipo != AGUA;
+    return tipo != VAZIO && tipo != AGUA && tipo != LAVA;
 }
 
 int percursoEmGrade(float ox, float oy, float oz, float dx, float dy, float dz,
@@ -4367,7 +4678,7 @@ void colocaBlocoMirado(void)
 
     if (!dentroDoMundo(alvo.ax, alvo.ay, alvo.az)) return;
     anterior = blocoNoMundo(alvo.ax, alvo.ay, alvo.az);
-    if (anterior != VAZIO && anterior != AGUA) return;
+    if (anterior != VAZIO && anterior != AGUA && anterior != LAVA) return;
     if (CONSOME_ITENS && contagem[tipo] <= 0) return;
 
     colocaBloco(tipo, alvo.ax, alvo.ay, alvo.az);
@@ -4949,10 +5260,19 @@ static float s11rand(void)
 }
 static float s11entre(float a, float b) { return a + (b - a) * s11rand(); }
 
+/* Os passos tocam num grupo da miniaudio com volume próprio
+   (VOLUME_PASSOS). grupoDoProximoSom vale só para o próximo tocar(). */
+static ma_sound_group grupoPassos;
+static int grupoPassosOK = 0;
+static ma_sound_group *grupoDoProximoSom = NULL;
+
 static void tocar(const char *arq)
 {
+    ma_sound_group *grupo = grupoDoProximoSom;
+
+    grupoDoProximoSom = NULL;
     if (audioOK) {
-        ma_result r = ma_engine_play_sound(&motorAudio, arq, NULL);
+        ma_result r = ma_engine_play_sound(&motorAudio, arq, grupo);
         if (r != MA_SUCCESS) fprintf(stderr, "[Semana11] WAV indisponivel: %s\n", arq);
     }
 }
@@ -4992,6 +5312,8 @@ static void tocarMaterial(const char *acao, int tipo)
     char prefixo[48];
     const char *m = materialSom(tipo);
 
+    if (strcmp(acao, "passo") == 0 && grupoPassosOK)
+        grupoDoProximoSom = &grupoPassos;
     if (strcmp(acao, "passo") != 0 && strcmp(m, "grama") == 0)
         snprintf(prefixo, sizeof prefixo, "%s", acao);
     else
@@ -5007,7 +5329,7 @@ void s11_audio_pause(void)
     if (loopsOK & 2) ma_sound_set_volume(&somAgua, 0);
     if (loopsOK & 4) ma_sound_set_volume(&somDia, 0);
     if (loopsOK & 8) ma_sound_set_volume(&somNoite, 0);
-    s11_vento_pausa();
+    s11_deserto_pausa();
     primeiroPasso = 1;
     passosAcumulados = 0;
 }
@@ -5041,6 +5363,11 @@ int s11_init(void)
         return 0;
     }
     audioOK = 1;
+    /* volume geral mais baixo; o vento e a lava compensam no volume
+       deles, para continuarem claros (DESERTO, LAVA E LUZ) */
+    ma_engine_set_volume(&motorAudio, VOLUME_GERAL);
+    grupoPassosOK = ma_sound_group_init(&motorAudio, 0, NULL, &grupoPassos) == MA_SUCCESS;
+    if (grupoPassosOK) ma_sound_group_set_volume(&grupoPassos, VOLUME_PASSOS);
     if (iniciaLoop(&somFogo,  "sons/fogo.wav",  1)) loopsOK |= 1;
     if (iniciaLoop(&somAgua,  "sons/agua.wav",  1)) loopsOK |= 2;
     if (iniciaLoop(&somDia,   "sons/dia.wav",   0)) loopsOK |= 4;
@@ -5055,7 +5382,9 @@ void s11_shutdown(void)
     if (loopsOK & 2) ma_sound_uninit(&somAgua);
     if (loopsOK & 4) ma_sound_uninit(&somDia);
     if (loopsOK & 8) ma_sound_uninit(&somNoite);
-    s11_vento_fim();
+    s11_deserto_fim();
+    if (grupoPassosOK) ma_sound_group_uninit(&grupoPassos);
+    grupoPassosOK = 0;
     ma_engine_uninit(&motorAudio);
     audioOK = 0; loopsOK = 0;
 }
@@ -5092,7 +5421,8 @@ static void emitir(int tipo, float x, float y, float z, int n, float r, float g,
             case S11_BRASA:    q->total = q->vida = s11entre(.6f, 1.3f); q->vx *= .08f; q->vz *= .08f;
                                q->vy = s11entre(.25f, .6f); q->tamanho = s11entre(.018f, .03f);
                                q->x = x + s11entre(-.08f, .08f); q->z = z + s11entre(-.08f, .08f); q->y = y; break;
-            case S11_LAVA:     q->vx *= .3f; q->vz *= .3f; q->tamanho = .05f; break;
+            case S11_LAVA:     q->total = q->vida = s11entre(.5f, 1.1f); q->vx *= .25f; q->vz *= .25f;
+                               q->vy = s11entre(1.6f, 3.2f); q->tamanho = s11entre(.03f, .06f); break;
             case S11_EXPLOSAO: q->tamanho = s11entre(.2f, .4f); break;
             case S11_RASTRO:   q->vx = q->vy = q->vz = 0; q->tamanho = .03f; q->alpha = .6f; break;
         }
@@ -5142,7 +5472,12 @@ void s11_place(int tipo, float x, float y, float z)
     (void)x; (void)y; (void)z;
     tocarMaterial("colocar", tipo);
 }
-void s11_jump(float x, float y, float z)    { (void)x; (void)y; (void)z; tocarVar("pular"); }
+void s11_jump(float x, float y, float z)
+{
+    (void)x; (void)y; (void)z;
+    if (grupoPassosOK) grupoDoProximoSom = &grupoPassos;    /* volume dos passos */
+    tocarVar("pular");
+}
 void s11_collect(float x, float y, float z) { (void)x; (void)y; (void)z; tocarVar("coletar"); }
 void s11_hit(float x, float y, float z)
 {
@@ -5187,15 +5522,15 @@ void s11_update(float dt, float x, float y, float z, float cx, float cy, float c
     if (audioOK) {
         ma_engine_listener_set_position(&motorAudio, 0, cx, cy, cz);
         ma_engine_listener_set_direction(&motorAudio, 0, dx, dy, dz);
-        if (loopsOK & 1) { ma_sound_set_position(&somFogo, fx, fy, fz); ma_sound_set_volume(&somFogo, .40f); }
+        if (loopsOK & 1) { ma_sound_set_position(&somFogo, fx, fy, fz); ma_sound_set_volume(&somFogo, VOLUME_FOGUEIRA); }
         if (loopsOK & 2) {
             /* NAN quando não há água por perto (fonteDeAgua) */
             if (isfinite(ax) && isfinite(ay) && isfinite(az)) {
-                ma_sound_set_position(&somAgua, ax, ay, az); ma_sound_set_volume(&somAgua, .64f);
+                ma_sound_set_position(&somAgua, ax, ay, az); ma_sound_set_volume(&somAgua, VOLUME_AGUA);
             } else ma_sound_set_volume(&somAgua, 0.0f);
         }
-        if (loopsOK & 4) ma_sound_set_volume(&somDia,   .20f * (1.0f - noiteMix));
-        if (loopsOK & 8) ma_sound_set_volume(&somNoite, .20f * noiteMix);
+        if (loopsOK & 4) ma_sound_set_volume(&somDia,   VOLUME_DIA * (1.0f - noiteMix));
+        if (loopsOK & 8) ma_sound_set_volume(&somNoite, VOLUME_NOITE * noiteMix);
     }
 
     plano = sqrtf((x - passoAntigoX) * (x - passoAntigoX) + (z - passoAntigoZ) * (z - passoAntigoZ));
@@ -5203,8 +5538,10 @@ void s11_update(float dt, float x, float y, float z, float cx, float cy, float c
     if (noChao && blocoPes != VAZIO && plano > .002f && plano < 1.7f) {
         passosAcumulados += plano;
         while (passosAcumulados >= .8f) {
-            if (blocoPes == AGUA) tocarVar("respingo");
-            else                  tocarMaterial("passo", blocoPes);
+            if (blocoPes == AGUA) {
+                if (grupoPassosOK) grupoDoProximoSom = &grupoPassos;
+                tocarVar("respingo");
+            } else tocarMaterial("passo", blocoPes);
             passosAcumulados -= .8f;
         }
     }
@@ -5333,11 +5670,11 @@ static int materialDeApoio(void)
     int t = blocoNoMundo(x, y, z), a, b;
     float meia = LARGURA_JOGADOR * .5f;
 
-    if (t != VAZIO && t != AGUA && !ehPlanta(t)) return t;
+    if (t != VAZIO && t != AGUA && t != LAVA && !ehPlanta(t)) return t;
     for (a = (int)floorf(jogadorX - meia); a <= (int)floorf(jogadorX + meia - .001f); a++)
         for (b = (int)floorf(jogadorZ - meia); b <= (int)floorf(jogadorZ + meia - .001f); b++) {
             t = blocoNoMundo(a, y, b);
-            if (t != VAZIO && t != AGUA && !ehPlanta(t)) return t;
+            if (t != VAZIO && t != AGUA && t != LAVA && !ehPlanta(t)) return t;
         }
     return VAZIO;
 }
@@ -5369,16 +5706,50 @@ void s11_vento(float alvo, float dt)
     ma_sound_set_volume(&somVento, volumeVento);
 }
 
-void s11_vento_pausa(void)
+/* Lava: uma faísca que sobe e cai (a gravidade fica em s11_update) e,
+   às vezes, uma bolha escura que estoura na superfície */
+void s11_lava(float x, float y, float z)
+{
+    if (s11rand() < 0.7f) emitir(S11_LAVA, x, y, z, 2, 1.0f, .55f, .10f);
+    else                  emitir(S11_LAVA, x, y, z, 1, .70f, .12f, .03f);
+}
+
+/* Borbulhar da lava: som contínuo posicional, na superfície de lava
+   mais próxima (como a água em fonteDeAgua); NAN quando não há lava
+   por perto. Aberto na primeira vez que é preciso. */
+static ma_sound somLava;
+static int lavaAberta = 0;              /* 1: aberto; -1: falhou */
+
+void s11_lava_som(float x, float y, float z)
+{
+    if (!audioOK || lavaAberta < 0) return;
+    if (!isfinite(x)) {
+        if (lavaAberta == 1) ma_sound_set_volume(&somLava, 0.0f);
+        return;
+    }
+    if (!lavaAberta) {
+        lavaAberta = iniciaLoop(&somLava, "sons/lava.wav", 1) ? 1 : -1;
+        if (lavaAberta < 0) return;
+        ma_sound_set_min_distance(&somLava, 4.0f);     /* alto até 4 blocos */
+        ma_sound_set_max_distance(&somLava, 30.0f);
+    }
+    ma_sound_set_position(&somLava, x, y, z);
+    ma_sound_set_volume(&somLava, VOLUME_LAVA);
+}
+
+void s11_deserto_pausa(void)
 {
     if (ventoAberto == 1) ma_sound_set_volume(&somVento, 0.0f);
+    if (lavaAberta == 1)  ma_sound_set_volume(&somLava, 0.0f);
     volumeVento = 0.0f;
 }
 
-void s11_vento_fim(void)
+void s11_deserto_fim(void)
 {
     if (ventoAberto == 1) ma_sound_uninit(&somVento);
+    if (lavaAberta == 1)  ma_sound_uninit(&somLava);
     ventoAberto = 0;
+    lavaAberta = 0;
     volumeVento = 0.0f;
 }
 
@@ -5763,7 +6134,7 @@ static void atualizaJogo(void)
     anguloSol += (360.0f / duracaoCiclo) * dt;
     if (anguloSol >= 360.0f) anguloSol -= 360.0f;
 
-    float passo = VELOCIDADE * dt;
+    float passo = VELOCIDADE * dt * fatorMovimento;    /* lenta na lava */
     float giro  = VELOCIDADE_GIRO * dt;
     if (teclas['r']) passo *= FATOR_CORRIDA;    /* correr */
 
