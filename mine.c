@@ -646,6 +646,13 @@ static GLuint programaVento = 0;
 static GLint ventoTempoLoc = -1, ventoMundoLoc = -1, ventoLigadaLoc = -1,
              ventoIluminacaoLoc = -1, ventoNeblinaLoc = -1, ventoAtlasLoc = -1;
 static int ventoNasPlantas = 1;         /* tecla B */
+/* Efeito de tela com o olho dentro da água ou da lava (posProcessamento):
+   a imagem da cena é copiada para texturaTela e redesenhada, ondulada e
+   tingida, pelo programaTela */
+static GLuint programaTela = 0, texturaTela = 0;
+static int larguraTexturaTela = 0, alturaTexturaTela = 0;
+static GLint telaTempoLoc = -1, telaTamanhoLoc = -1, telaCorLoc = -1,
+             telaMisturaLoc = -1, telaOndaLoc = -1, telaImagemLoc = -1;
 #define PESO_VENTO_FOLHA 0.4f           /* as folhas balançam menos que as plantas */
 static void ligaVento(void);
 static void desligaVento(void);
@@ -2291,6 +2298,36 @@ static void inicializaShaders(void)
     programaAgua=criaPrograma(vertAgua,fragAgua);
     programaFogo=criaPrograma(vertFogo,fragFogo);
     programaVento=criaPrograma(vertVento,fragVento);
+    /* Tela (efeito com o olho dentro da água ou da lava): cada pixel lê
+       a imagem da cena um pouco deslocado por ondas que andam com o
+       tempo (a onda), mistura a cor do líquido (a mistura) e escurece
+       as bordas, mais longe do centro (a vinheta). */
+    {
+        const char *vertTela=
+            "#version 120\n void main(){ gl_Position=gl_Vertex; }\n";
+        const char *fragTela=
+            "#version 120\n uniform sampler2D uImagem; uniform vec2 uTamanho;"
+            " uniform float uTempo; uniform vec3 uCor; uniform float uMistura;"
+            " uniform float uOnda; void main(){"
+            " vec2 uv=gl_FragCoord.xy/uTamanho;"
+            " vec2 d=vec2(sin(uv.y*22.0+uTempo*2.1)+0.5*sin(uv.y*41.0-uTempo*3.3),"
+            "             cos(uv.x*18.0+uTempo*1.7)+0.5*cos(uv.x*37.0+uTempo*2.9));"
+            " uv=clamp(uv+d*uOnda,vec2(0.001),vec2(0.999));"
+            " vec3 c=texture2D(uImagem,uv).rgb;"
+            " c=mix(c,c*uCor*1.6,uMistura)+uCor*uMistura*0.25;"
+            " vec2 m=gl_FragCoord.xy/uTamanho-0.5;"
+            " c*=1.0-smoothstep(0.30,0.80,length(m))*0.65;"
+            " gl_FragColor=vec4(c,1.0); }\n";
+        programaTela=criaPrograma(vertTela,fragTela);
+        if (programaTela) {
+            telaTempoLoc=glGetUniformLocation(programaTela,"uTempo");
+            telaTamanhoLoc=glGetUniformLocation(programaTela,"uTamanho");
+            telaCorLoc=glGetUniformLocation(programaTela,"uCor");
+            telaMisturaLoc=glGetUniformLocation(programaTela,"uMistura");
+            telaOndaLoc=glGetUniformLocation(programaTela,"uOnda");
+            telaImagemLoc=glGetUniformLocation(programaTela,"uImagem");
+        } else fprintf(stderr,"Aviso: efeito embaixo da agua indisponivel.\n");
+    }
     if (programaVento) {
         ventoTempoLoc=glGetUniformLocation(programaVento,"uTempo");
         ventoMundoLoc=glGetUniformLocation(programaVento,"uMundo");
@@ -3928,9 +3965,58 @@ void desenhaAmbiente(void)
    tecla I nem a interface. */
 void posProcessamento(void)
 {
-    int i;
+    int i, tipo;
+    float ox, oy, oz;
+    GLint texturaAntes = 0;
 
     for (i = 0; i < LUZES_DE_BLOCO; i++) glDisable(GL_LIGHT1 + i);
+
+    /* o olho está dentro da água ou da lava? */
+    posicaoDoOlho(&ox, &oy, &oz);
+    tipo = blocoNoMundo((int)floorf(ox), (int)floorf(oy), (int)floorf(oz));
+    if ((tipo != AGUA && tipo != LAVA) || !programaTela) return;
+
+    /* copia a imagem da cena (o buffer de trás) para a textura; ela é
+       refeita só quando a janela muda de tamanho */
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texturaAntes);
+    if (!texturaTela) glGenTextures(1, &texturaTela);
+    glBindTexture(GL_TEXTURE_2D, texturaTela);
+    if (larguraTexturaTela != larguraJanela || alturaTexturaTela != alturaJanela) {
+        larguraTexturaTela = larguraJanela; alturaTexturaTela = alturaJanela;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, larguraJanela, alturaJanela, 0,
+                     GL_RGB, GL_UNSIGNED_BYTE, NULL);
+    }
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, larguraJanela, alturaJanela);
+
+    /* redesenha a imagem na tela inteira: o vértice já sai em
+       coordenadas de recorte (-1 a 1), sem matrizes */
+    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE);
+    glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST); glDisable(GL_CULL_FACE);
+    glUseProgram(programaTela);
+    glUniform1i(telaImagemLoc, 0);
+    glUniform1f(telaTempoLoc, glutGet(GLUT_ELAPSED_TIME) / 1000.0f);
+    glUniform2f(telaTamanhoLoc, (float)larguraJanela, (float)alturaJanela);
+    if (tipo == AGUA) {                     /* azul, ondulação suave */
+        glUniform3f(telaCorLoc, 0.20f, 0.45f, 0.85f);
+        glUniform1f(telaMisturaLoc, 0.55f);
+        glUniform1f(telaOndaLoc, 0.004f);
+    } else {                                /* lava: laranja, o calor tremendo */
+        glUniform3f(telaCorLoc, 1.00f, 0.42f, 0.08f);
+        glUniform1f(telaMisturaLoc, 0.80f);
+        glUniform1f(telaOndaLoc, 0.009f);
+    }
+    glBegin(GL_QUADS);
+    glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(1, 1); glVertex2f(-1, 1);
+    glEnd();
+    glUseProgram(0);
+    glPopAttrib();
+    glBindTexture(GL_TEXTURE_2D, (GLuint)texturaAntes);
 }
 
 /* tecla B: liga e desliga o balanço das folhas e plantas */
