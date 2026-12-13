@@ -1058,6 +1058,7 @@ typedef struct {
 TexturaUI texturaLogo;
 TexturaUI texturaSubtitulo;
 TexturaUI texturaVersao;
+TexturaUI texturaFundoMenu;
 
 void carregaAtlas(void)
 {
@@ -1142,15 +1143,50 @@ void carregaTexturasUI(void)
     texturaLogo = carregaUmaTexturaUI("assets/ui/ui_logo.ppm");
     texturaSubtitulo = carregaUmaTexturaUI("assets/ui/ui_subtitulo.ppm");
     texturaVersao = carregaUmaTexturaUI("assets/ui/ui_versao.ppm");
+    /* o fundo é uma foto ampliada na tela inteira: filtro linear, para
+       não ficar serrilhado como os textos em pixel */
+    texturaFundoMenu = carregaUmaTexturaUI("assets/ui/ui_fundo_menu.ppm");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 }
 
 /* Fundo do menu principal, desenhado por desenhaInterface() antes do
-   escurecimento, só no menu principal. Por enquanto vazio: o fundo é a
-   cena do jogo, como na pausa. */
-float escurecimentoMenuPrincipal = 0.58f;
+   escurecimento, só no menu principal: a imagem de ui_fundo_menu.ppm
+   cobrindo a tela inteira. Para não deformar, ela mantém a proporção e
+   é cortada no lado que sobra (como "cover" no CSS): com a janela mais
+   larga que a imagem, perde um pouco de cima e de baixo; mais estreita,
+   dos lados. O escurecimento por cima é leve, porque a imagem já é
+   desfocada e o logo e os botões continuam legíveis. */
+float escurecimentoMenuPrincipal = 0.25f;
 
 void desenhaFundoMenuPrincipal(void)
 {
+    float escala, usadoS, usadoT, s0, t0;
+
+    if (!texturaFundoMenu.id || larguraJanela <= 0 || alturaJanela <= 0) return;
+
+    /* a escala que cobre a janela é a maior das duas */
+    escala = (float)larguraJanela / texturaFundoMenu.largura;
+    if ((float)alturaJanela / texturaFundoMenu.altura > escala)
+        escala = (float)alturaJanela / texturaFundoMenu.altura;
+
+    /* que fração da imagem cabe na janela, centrada */
+    usadoS = larguraJanela / (texturaFundoMenu.largura * escala);
+    usadoT = alturaJanela  / (texturaFundoMenu.altura  * escala);
+    s0 = (1.0f - usadoS) / 2.0f;
+    t0 = (1.0f - usadoT) / 2.0f;
+
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, texturaFundoMenu.id);
+    glDisable(GL_BLEND);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glBegin(GL_QUADS);                      /* t invertido: o PPM vem de cima */
+    glTexCoord2f(s0,          t0 + usadoT); glVertex2f(0.0f, 0.0f);
+    glTexCoord2f(s0 + usadoS, t0 + usadoT); glVertex2f((float)larguraJanela, 0.0f);
+    glTexCoord2f(s0 + usadoS, t0);          glVertex2f((float)larguraJanela, (float)alturaJanela);
+    glTexCoord2f(s0,          t0);          glVertex2f(0.0f, (float)alturaJanela);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
 }
 
 /* ------------------------------------------------------------------ */
