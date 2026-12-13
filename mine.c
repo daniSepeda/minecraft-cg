@@ -326,6 +326,29 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 /* canais do espalhamento: usos independentes do mesmo hash */
 #define CANAL_TERRENO   0u
 #define CANAL_VEGETACAO 1u
+#define CANAL_BIOMA     2u    /* campo ou deserto */
+#define CANAL_RUINA     3u    /* onde fica a ruína de cada região */
+#define CANAL_PAREDE    4u    /* altura e material de cada pedaço de parede */
+#define CANAL_CACTO     5u    /* altura de cada cacto */
+
+/* ------------------------------------------------------------------ */
+/* Biomas. Um segundo ruído, bem mais esticado que o do relevo, diz   */
+/* em que bioma cada coluna está. Efeito ao aumentar cada um:         */
+/*                                                                    */
+/*   FREQUENCIA_BIOMA  desertos menores e mais frequentes             */
+/*   LIMIAR_DESERTO    menos deserto (só os valores mais altos)       */
+/* ------------------------------------------------------------------ */
+
+#define BIOMA_CAMPO       0
+#define BIOMA_DESERTO     1
+#define FREQUENCIA_BIOMA  0.008f  /* uma célula do ruído: ~125 blocos */
+#define LIMIAR_DESERTO    0.60f   /* cerca de 1/3 do mundo é deserto */
+#define DESLOCA_BIOMA_X   60      /* na semente 35, o deserto começa a ~18
+                                     blocos a oeste do início */
+#define PROB_CACTO        0.012f
+#define LADO_REGIAO_RUINA 40      /* no máximo uma ruína por região de 40 x 40 */
+#define PROB_RUINA        0.6f    /* chance de a região ter a ruína */
+#define RAIO_RUINA        2       /* ruína de 5 x 5 (cabe em MARGEM_COPA) */
 
 /* ------------------------------------------------------------------ */
 /* Atlas de texturas                                                  */
@@ -624,9 +647,12 @@ void desenhaBillboard(float meiaLargura, float base, float topo,
 static float suave(float t);        /* 3t^2 - 2t^3, definida em CÂMERA */
 float espalha(int x, int z, unsigned int canal);
 float ruidoValor(float x, float z);
+float ruidoValorCanal(float x, float z, unsigned int canal);
 float ruidoOitavas(float x, float z);
 int   alturaDoTerreno(int x, int z);
+int   biomaEm(int x, int z);        /* BIOMA_CAMPO ou BIOMA_DESERTO */
 int   vegetacaoEm(int x, int z);
+void  ruinaEm(int x, int z);        /* ruína centrada em (x, z) */
 
 /* pedaços e acesso à matriz, sempre em coordenadas de MUNDO */
 int  pedacoDe(int c);               /* índice do pedaço da coluna c */
@@ -832,6 +858,9 @@ void desenhaLanterna(float x, float y, float z);    /* modelo da lanterna */
 int  emiteLuz(int tipo);            /* 1: lanterna e lava */
 extern int fontesDeLuzSujas;        /* 1: refazer a lista das fontes de luz */
 void s11_brasa(float x, float y, float z);  /* brasa que sobe da lanterna */
+void s11_vento(float alvo, float dt);        /* volume do vento do deserto */
+void s11_vento_pausa(void);                 /* silencia o vento fora do jogo */
+void s11_vento_fim(void);                   /* libera o som do vento */
 extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
 
 /*
@@ -2500,20 +2529,26 @@ float espalha(int x, int z, unsigned int canal)
 /* 0, floorf dá -1. O ruído de Perlin trocaria só esta função.        */
 /* ------------------------------------------------------------------ */
 
-float ruidoValor(float x, float z)
+float ruidoValorCanal(float x, float z, unsigned int canal)
 {
     float fx = floorf(x), fz = floorf(z);
     int   x0 = (int)fx, z0 = (int)fz;
     float tx = suave(x - fx), tz = suave(z - fz);
 
-    float v00 = espalha(x0,     z0,     CANAL_TERRENO);
-    float v10 = espalha(x0 + 1, z0,     CANAL_TERRENO);
-    float v01 = espalha(x0,     z0 + 1, CANAL_TERRENO);
-    float v11 = espalha(x0 + 1, z0 + 1, CANAL_TERRENO);
+    float v00 = espalha(x0,     z0,     canal);
+    float v10 = espalha(x0 + 1, z0,     canal);
+    float v01 = espalha(x0,     z0 + 1, canal);
+    float v11 = espalha(x0 + 1, z0 + 1, canal);
 
     float baixo = v00 + tx * (v10 - v00);
     float cima  = v01 + tx * (v11 - v01);
     return baixo + tz * (cima - baixo);
+}
+
+/* o ruído do relevo; o dos biomas usa outro canal (biomaEm) */
+float ruidoValor(float x, float z)
+{
+    return ruidoValorCanal(x, z, CANAL_TERRENO);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2597,6 +2632,13 @@ int alturaDoTerreno(int x, int z)
 /*   y >= h - 3                       TERRA  algumas camadas          */
 /*   o resto, mais embaixo            PEDRA                           */
 /*                                                                    */
+/* No deserto (biomaEm) a sequência é outra, sem grama nem neve:      */
+/*                                                                    */
+/*   y > h, até NIVEL_AGUA            AGUA     oásis                  */
+/*   y >= h - 2                       AREIA    três camadas           */
+/*   y >= h - 6                       ARENITO  a areia compactada     */
+/*   o resto                          PEDRA                           */
+/*                                                                    */
 /* A ordem dos if importa: o primeiro que for verdadeiro decide. Por  */
 /* isso a NEVE vem antes da GRAMA; se viesse depois, nunca seria      */
 /* escolhida, porque o topo já teria virado grama.                    */
@@ -2614,6 +2656,16 @@ void colunaEm(int x, int z)
 #endif
     int y;
 
+    if (biomaEm(x, z) == BIOMA_DESERTO) {
+        for (y = 0; y <= h || y <= NIVEL_AGUA; y++) {
+            if (y > h)            colocaBloco(AGUA,    x, y, z);
+            else if (y >= h - 2)  colocaBloco(AREIA,   x, y, z);
+            else if (y >= h - 6)  colocaBloco(ARENITO, x, y, z);
+            else                  colocaBloco(PEDRA,   x, y, z);
+        }
+        return;
+    }
+
     /* sobe até o topo da coluna, ou até o nível da água se ela for mais
        baixa, para preencher lagos e mar */
     for (y = 0; y <= h || y <= NIVEL_AGUA; y++) {
@@ -2628,6 +2680,128 @@ void colunaEm(int x, int z)
 }
 
 /* ------------------------------------------------------------------ */
+/* Bioma da coluna (x, z): um ruído de valor de duas oitavas no canal */
+/* CANAL_BIOMA, com frequência bem menor que a do relevo. Assim cada  */
+/* bioma ocupa uma região grande e contínua, e não colunas soltas. Os */
+/* valores acima de LIMIAR_DESERTO são deserto.                       */
+/*                                                                    */
+/* O relevo não muda com o bioma; muda só o que cobre a coluna        */
+/* (colunaEm) e o que nasce nela (vegetacaoEm). DESLOCA_BIOMA_X move  */
+/* o mapa de biomas para o lado, para a semente padrão começar no     */
+/* campo com o deserto à vista.                                       */
+/* ------------------------------------------------------------------ */
+
+int biomaEm(int x, int z)
+{
+    float bx = (x + DESLOCA_BIOMA_X) * FREQUENCIA_BIOMA;
+    float bz = z * FREQUENCIA_BIOMA;
+    float r = (ruidoValorCanal(bx, bz, CANAL_BIOMA) +
+               0.5f * ruidoValorCanal(bx * 2.0f + 31.7f, bz * 2.0f + 47.3f,
+                                      CANAL_BIOMA)) / 1.5f;
+
+    return r > LIMIAR_DESERTO ? BIOMA_DESERTO : BIOMA_CAMPO;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ruínas. O mundo é dividido em regiões de LADO_REGIAO_RUINA x       */
+/* LADO_REGIAO_RUINA colunas; cada região sorteia (pelo espalhamento, */
+/* como tudo aqui) UM lugar candidato e se ele recebe a ruína. Assim  */
+/* duas ruínas nunca se encostam, e qualquer pedaço sabe calcular     */
+/* onde estão as ruínas vizinhas sem depender da ordem de geração.    */
+/*                                                                    */
+/* O candidato só vira ruína se o terreno em volta for todo deserto,  */
+/* fora da água e quase plano (desnível de até 3 blocos).             */
+/* ------------------------------------------------------------------ */
+
+/* 1 se a região (rx, rz) tem ruína; o centro dela vai em *cx e *cz */
+static int ruinaDaRegiao(int rx, int rz, int *cx, int *cz)
+{
+    int x, z, h, dx, dz;
+    int util = LADO_REGIAO_RUINA - 2 * (RAIO_RUINA + 2);   /* longe da borda */
+
+    if (espalha(rx, rz, CANAL_RUINA) >= PROB_RUINA) return 0;
+    x = rx * LADO_REGIAO_RUINA + RAIO_RUINA + 2 +
+        (int)(espalha(rx + 7, rz, CANAL_RUINA) * util);
+    z = rz * LADO_REGIAO_RUINA + RAIO_RUINA + 2 +
+        (int)(espalha(rx, rz + 7, CANAL_RUINA) * util);
+
+    h = alturaDoTerreno(x, z);
+    if (h <= NIVEL_AGUA + FAIXA_AREIA) return 0;
+    for (dx = -RAIO_RUINA; dx <= RAIO_RUINA; dx++)
+        for (dz = -RAIO_RUINA; dz <= RAIO_RUINA; dz++) {
+            if (biomaEm(x + dx, z + dz) != BIOMA_DESERTO) return 0;
+            if (abs(alturaDoTerreno(x + dx, z + dz) - h) > 3) return 0;
+        }
+    *cx = x;
+    *cz = z;
+    return 1;
+}
+
+/* divisão que arredonda para baixo também nos negativos (como pedacoDe) */
+static int regiaoDe(int c)
+{
+    return c >= 0 ? c / LADO_REGIAO_RUINA : (c + 1) / LADO_REGIAO_RUINA - 1;
+}
+
+/* 1 se (x, z) é o centro de uma ruína */
+static int centroDeRuina(int x, int z)
+{
+    int cx, cz;
+    return ruinaDaRegiao(regiaoDe(x), regiaoDe(z), &cx, &cz) && cx == x && cz == z;
+}
+
+/* 1 se (x, z) fica dentro de uma ruína ou encostado nela: ali não
+   nasce cacto. A ruína é menor que a região, então basta olhar as
+   regiões das quatro quinas em volta. */
+static int pertoDeRuina(int x, int z)
+{
+    int d = RAIO_RUINA + 1, i, cx, cz;
+
+    for (i = 0; i < 4; i++) {
+        int qx = x + (i & 1 ? d : -d), qz = z + (i & 2 ? d : -d);
+        if (ruinaDaRegiao(regiaoDe(qx), regiaoDe(qz), &cx, &cz) &&
+            abs(x - cx) <= d && abs(z - cz) <= d)
+            return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Uma ruína de 5 x 5 centrada em (x, z), vista de cima:              */
+/*                                                                    */
+/*     P P P P P      P  parede quebrada de tijolo ou arenito, com    */
+/*     P . . . P         0 a 3 blocos de altura (sorteio por coluna)  */
+/*     P . L . P      L  lanterna no meio, sobre o piso               */
+/*     P . . A P      A  um bloco de argila                           */
+/*     P P P P P      .  piso de arenito, livre por cima              */
+/*                                                                    */
+/* O piso fica na altura h do centro: as colunas mais baixas são      */
+/* completadas com arenito e as mais altas, cortadas.                 */
+/* ------------------------------------------------------------------ */
+
+void ruinaEm(int x, int z)
+{
+    int h = alturaDoTerreno(x, z), dx, dz, y;
+
+    for (dx = -RAIO_RUINA; dx <= RAIO_RUINA; dx++)
+        for (dz = -RAIO_RUINA; dz <= RAIO_RUINA; dz++) {
+            int cx = x + dx, cz = z + dz;
+            int borda = abs(dx) == RAIO_RUINA || abs(dz) == RAIO_RUINA;
+            int topo = alturaDoTerreno(cx, cz);
+            float r = espalha(cx, cz, CANAL_PAREDE);
+            int altura = borda ? (int)(r * 4.0f) : 0;           /* 0 a 3 */
+            int material = espalha(cz, cx, CANAL_PAREDE) < 0.5f ? TIJOLO : ARENITO;
+
+            for (y = topo + 1; y < h; y++) colocaBloco(ARENITO, cx, y, cz);
+            colocaBloco(ARENITO, cx, h, cz);                    /* piso */
+            for (y = h + 1; y <= h + 4; y++)                    /* limpa */
+                colocaBloco(y <= h + altura ? material : VAZIO, cx, y, cz);
+        }
+    colocaBloco(LANTERNA, x, h + 1, z);
+    colocaBloco(ARGILA, x + 1, h + 1, z + 1);
+}
+
+/* ------------------------------------------------------------------ */
 /* Vegetação: decide, só pela posição e pela semente, o que nasce na  */
 /* coluna (x, z). Só na grama: nem na areia, nem na neve. Usa o canal */
 /* da vegetação, independente do relevo.                              */
@@ -2636,6 +2810,12 @@ void colunaEm(int x, int z)
 /*   r < PROB_ARVORE + PROB_FLOR      PLANTA  uma flor, em planos     */
 /*                                            cruzados (semana 8)     */
 /*   o resto                          VAZIO   nada                    */
+/*                                                                    */
+/* No deserto, em vez disso:                                          */
+/*                                                                    */
+/*   centro de uma ruína              TIJOLO  a ruína (ruinaEm)       */
+/*   r < PROB_CACTO                   CACTO   um cacto de 1 a 3       */
+/*                                            blocos (geraPedaco)     */
 /* ------------------------------------------------------------------ */
 
 int vegetacaoEm(int x, int z)
@@ -2643,6 +2823,11 @@ int vegetacaoEm(int x, int z)
     int h = alturaDoTerreno(x, z);
     float r;
 
+    if (biomaEm(x, z) == BIOMA_DESERTO) {
+        if (centroDeRuina(x, z)) return TIJOLO;
+        if (h <= NIVEL_AGUA + FAIXA_AREIA || pertoDeRuina(x, z)) return VAZIO;
+        return espalha(x, z, CANAL_VEGETACAO) < PROB_CACTO ? CACTO : VAZIO;
+    }
     if (h <= NIVEL_AGUA + FAIXA_AREIA || h >= NIVEL_NEVE) return VAZIO;
     if (abs(x - (int)INICIO_X) <= RAIO_CLAREIRA &&
         abs(z - (int)INICIO_Z) <= RAIO_CLAREIRA)
@@ -2952,6 +3137,12 @@ void geraPedaco(Pedaco *p, int px, int pz)
             int v = vegetacaoEm(x, z);
             if (v == TRONCO)      arvoreEm(x, z);
             else if (v == PLANTA) colocaBloco(PLANTA, x, alturaDoTerreno(x, z) + 1, z);
+            else if (v == TIJOLO) ruinaEm(x, z);
+            else if (v == CACTO) {          /* 1 a 3 blocos de altura */
+                int h = alturaDoTerreno(x, z), k;
+                int altura = 1 + (int)(espalha(x, z, CANAL_CACTO) * 3.0f);
+                for (k = 1; k <= altura; k++) colocaBloco(CACTO, x, h + k, z);
+            }
         }
 #endif
 
@@ -3217,6 +3408,10 @@ void atualizaAmbiente(float dt)
     int i;
 
     if (fontesDeLuzSujas) refazFontesDeLuz();
+
+    /* vento: forte no deserto, um pouco mais à noite */
+    s11_vento(biomaEm((int)floorf(jogadorX), (int)floorf(jogadorZ)) == BIOMA_DESERTO
+              ? 0.30f + 0.10f * ehNoite() : 0.0f, dt);
 
     acumulador += dt;
     if (acumulador < INTERVALO_BRASA) return;
@@ -4768,6 +4963,7 @@ void s11_audio_pause(void)
     if (loopsOK & 2) ma_sound_set_volume(&somAgua, 0);
     if (loopsOK & 4) ma_sound_set_volume(&somDia, 0);
     if (loopsOK & 8) ma_sound_set_volume(&somNoite, 0);
+    s11_vento_pausa();
     primeiroPasso = 1;
     passosAcumulados = 0;
 }
@@ -4815,6 +5011,7 @@ void s11_shutdown(void)
     if (loopsOK & 2) ma_sound_uninit(&somAgua);
     if (loopsOK & 4) ma_sound_uninit(&somDia);
     if (loopsOK & 8) ma_sound_uninit(&somNoite);
+    s11_vento_fim();
     ma_engine_uninit(&motorAudio);
     audioOK = 0; loopsOK = 0;
 }
@@ -5104,6 +5301,38 @@ static int materialDeApoio(void)
 void s11_brasa(float x, float y, float z)
 {
     emitir(S11_BRASA, x, y, z, 1, 1.0f, .55f, .15f);
+}
+
+/* Vento do deserto: um som contínuo, não posicional (vem de todo
+   lado, como o ambiente de dia e de noite). O volume vai devagar até
+   o alvo, para o vento crescer e sumir ao cruzar a borda do bioma. Só
+   é aberto na primeira vez que é preciso. */
+static ma_sound somVento;
+static int ventoAberto = 0;             /* 1: aberto; -1: falhou */
+static float volumeVento = 0.0f;
+
+void s11_vento(float alvo, float dt)
+{
+    if (!audioOK || ventoAberto < 0) return;
+    if (!ventoAberto) {
+        ventoAberto = iniciaLoop(&somVento, "sons/vento.wav", 0) ? 1 : -1;
+        if (ventoAberto < 0) return;
+    }
+    volumeVento += (alvo - volumeVento) * (dt * 0.8f > 1.0f ? 1.0f : dt * 0.8f);
+    ma_sound_set_volume(&somVento, volumeVento);
+}
+
+void s11_vento_pausa(void)
+{
+    if (ventoAberto == 1) ma_sound_set_volume(&somVento, 0.0f);
+    volumeVento = 0.0f;
+}
+
+void s11_vento_fim(void)
+{
+    if (ventoAberto == 1) ma_sound_uninit(&somVento);
+    ventoAberto = 0;
+    volumeVento = 0.0f;
 }
 
 /* --- combate e objetivo --- */
