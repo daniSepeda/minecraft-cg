@@ -639,6 +639,16 @@ static int usaTexturasProcedurais = 0;  /* tecla X; 0: atlas */
 extern float brilhoDoCeu;
 static GLuint programaAgua = 0, programaFogo = 0, programaLava = 0;
 static GLint tempoAguaLoc = -1, tempoFogoLoc = -1, luzAguaLoc = -1, tempoLavaLoc = -1;
+/* Vento nas folhas e plantas (tecla B): um shader de vértice que balança
+   os vértices conforme o peso gravado na coordenada de textura 1 de
+   cada vértice (0: parado; ver PESO_VENTO_FOLHA e desenhaPlanta) */
+static GLuint programaVento = 0;
+static GLint ventoTempoLoc = -1, ventoMundoLoc = -1, ventoLigadaLoc = -1,
+             ventoIluminacaoLoc = -1, ventoNeblinaLoc = -1, ventoAtlasLoc = -1;
+static int ventoNasPlantas = 1;         /* tecla B */
+#define PESO_VENTO_FOLHA 0.4f           /* as folhas balançam menos que as plantas */
+static void ligaVento(void);
+static void desligaVento(void);
 static int shadersDisponiveis = 0;
 static int emissaoDemo = 0;
 static int texturaDoBloco(int tipo);
@@ -1442,12 +1452,14 @@ void desenhaPlanta(int x, int y, int z, int celula)
     /* Primeiro plano: diagonal de um canto ao outro */
     glBegin(GL_QUADS);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 0.0f);   /* base: presa ao chão */
         glTexCoord2f(s0,       t0 + lado);
         glVertex3f(0.15f, 0.0f, 0.15f);
 
         glTexCoord2f(s0 + lado, t0 + lado);
         glVertex3f(0.85f, 0.0f, 0.85f);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 1.0f);   /* topo: balança */
         glTexCoord2f(s0 + lado, t0);
         glVertex3f(0.85f, 0.9f, 0.85f);
 
@@ -1459,12 +1471,14 @@ void desenhaPlanta(int x, int y, int z, int celula)
     /* Segundo plano: diagonal cruzada com o primeiro */
     glBegin(GL_QUADS);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 0.0f);
         glTexCoord2f(s0,       t0 + lado);
         glVertex3f(0.15f, 0.0f, 0.85f);
 
         glTexCoord2f(s0 + lado, t0 + lado);
         glVertex3f(0.85f, 0.0f, 0.15f);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 1.0f);
         glTexCoord2f(s0 + lado, t0);
         glVertex3f(0.85f, 0.9f, 0.15f);
 
@@ -1472,6 +1486,7 @@ void desenhaPlanta(int x, int y, int z, int celula)
         glVertex3f(0.15f, 0.9f, 0.85f);
 
     glEnd();
+    glMultiTexCoord1f(GL_TEXTURE1, 0.0f);       /* o resto não balança */
 
     glPopMatrix();
 
@@ -1537,8 +1552,12 @@ static void desenhaBlocosDoPedaco(Pedaco *p, int passada)
 
                 if (ehPlanta(tipo))
                     desenhaPlanta(x0 + lx, y, z0 + lz, celulaDaPlanta(tipo));
-                else
+                else {
+                    if (tipo == FOLHA)      /* peso do vento (ver ligaVento) */
+                        glMultiTexCoord1f(GL_TEXTURE1, PESO_VENTO_FOLHA);
                     blocoEm(tipo, x0 + lx, y, z0 + lz);
+                    glMultiTexCoord1f(GL_TEXTURE1, 0.0f);
+                }
             }
 }
 #endif
@@ -1631,6 +1650,10 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
                     if (faces == 0) continue;   /* enterrado */
                     if (!aberto) {
                         estadoDoBloco(tipo);
+                        /* peso do vento: fica valendo para os vértices
+                           seguintes (gravado na lista) */
+                        glMultiTexCoord1f(GL_TEXTURE1,
+                                          tipo == FOLHA ? PESO_VENTO_FOLHA : 0.0f);
                         glBegin(GL_QUADS);
                         aberto = 1;
                     }
@@ -1638,6 +1661,7 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
                                  faces, (float)x, (float)y, (float)z);
                 }
         if (aberto) glEnd();
+        glMultiTexCoord1f(GL_TEXTURE1, 0.0f);   /* o resto não balança */
     }
 }
 
@@ -1712,7 +1736,9 @@ void desenhaOpacos(void)
 
     glEnable(GL_ALPHA_TEST);
     glAlphaFunc(GL_GREATER, 0.5f);          /* só passa o que tem alfa > 0,5 */
+    ligaVento();                            /* folhas e plantas balançam */
     desenhaPassada(PASSADA_RECORTE);
+    desligaVento();
     glDisable(GL_ALPHA_TEST);
 }
 
@@ -2223,8 +2249,56 @@ static void inicializaShaders(void)
         " c=mix(c,vec3(1.0,0.88,0.35),smoothstep(0.78,0.97,n));"
         " float f=clamp((gl_Fog.end-gl_FogFragCoord)*gl_Fog.scale,0.0,1.0);"
         " gl_FragColor=vec4(mix(gl_Fog.color.rgb,c,f),1.0); }\n";
+    /* Vento: o deslocamento é calculado no mundo (uMundo leva do olho ao
+       mundo), para o balanço não girar junto com a câmera, e depende só
+       da posição: dois vértices no mesmo lugar andam juntos, e as folhas
+       vizinhas não se separam. A iluminação refaz a do pipeline fixo
+       (por vértice, com a cor como material ambiente e difuso, a
+       especular separada e as luzes ligadas em uLigada), e a neblina
+       também, para as folhas não destoarem do resto. */
+    const char *vertVento=
+        "#version 120\n"
+        "uniform float uTempo; uniform mat4 uMundo; uniform float uLigada[5];"
+        " uniform float uIluminacao; varying vec2 vUV; varying vec4 vCor; varying vec3 vEsp;\n"
+        "void main(){ vec4 olho=gl_ModelViewMatrix*gl_Vertex; vec3 w=(uMundo*olho).xyz;"
+        " float peso=gl_MultiTexCoord1.x*(0.75+0.25*sin(uTempo*0.45+w.x*0.05));"
+        " vec3 d=vec3(sin(uTempo*1.7+w.x*0.55+w.z*0.35)*0.07+sin(uTempo*3.3+w.z*1.1)*0.025,0.0,"
+        "             cos(uTempo*1.3+w.z*0.5-w.x*0.2)*0.05);"
+        " olho.xyz+=transpose(mat3(uMundo))*(d*peso);"
+        " gl_Position=gl_ProjectionMatrix*olho; gl_FogFragCoord=abs(olho.z);"
+        " vUV=gl_MultiTexCoord0.st; vEsp=vec3(0.0);"
+        " if(uIluminacao<0.5){ vCor=gl_Color; return; }"
+        " vec3 n=normalize(gl_NormalMatrix*gl_Normal); vec3 v=normalize(-olho.xyz);"
+        " vec3 c=gl_FrontMaterial.emission.rgb+gl_LightModel.ambient.rgb*gl_Color.rgb;"
+        " for(int i=0;i<5;i++){ if(uLigada[i]<0.5) continue;"
+        "  vec4 p=gl_LightSource[i].position; vec3 l; float at=1.0;"
+        "  if(p.w==0.0) l=normalize(p.xyz); else { vec3 dl=p.xyz-olho.xyz; float r=length(dl); l=dl/r;"
+        "   at=1.0/(gl_LightSource[i].constantAttenuation+gl_LightSource[i].linearAttenuation*r"
+        "          +gl_LightSource[i].quadraticAttenuation*r*r); }"
+        "  float nl=max(dot(n,l),0.0);"
+        "  c+=at*(gl_LightSource[i].ambient.rgb+nl*gl_LightSource[i].diffuse.rgb)*gl_Color.rgb;"
+        "  if(nl>0.0) vEsp+=at*pow(max(dot(n,normalize(l+v)),0.0),gl_FrontMaterial.shininess)"
+        "                  *gl_LightSource[i].specular.rgb*gl_FrontMaterial.specular.rgb; }"
+        " vCor=vec4(clamp(c,0.0,1.0),gl_Color.a); }\n";
+    const char *fragVento=
+        "#version 120\n uniform sampler2D uAtlas; uniform float uNeblina;"
+        " varying vec2 vUV; varying vec4 vCor; varying vec3 vEsp; void main(){"
+        " vec4 c=texture2D(uAtlas,vUV)*vCor; if(c.a<=0.5) discard;"
+        " c.rgb=clamp(c.rgb+vEsp,0.0,1.0);"
+        " if(uNeblina>0.5){ float f=clamp((gl_Fog.end-gl_FogFragCoord)*gl_Fog.scale,0.0,1.0);"
+        "  c.rgb=mix(gl_Fog.color.rgb,c.rgb,f); }"
+        " gl_FragColor=c; }\n";
     programaAgua=criaPrograma(vertAgua,fragAgua);
     programaFogo=criaPrograma(vertFogo,fragFogo);
+    programaVento=criaPrograma(vertVento,fragVento);
+    if (programaVento) {
+        ventoTempoLoc=glGetUniformLocation(programaVento,"uTempo");
+        ventoMundoLoc=glGetUniformLocation(programaVento,"uMundo");
+        ventoLigadaLoc=glGetUniformLocation(programaVento,"uLigada");
+        ventoIluminacaoLoc=glGetUniformLocation(programaVento,"uIluminacao");
+        ventoNeblinaLoc=glGetUniformLocation(programaVento,"uNeblina");
+        ventoAtlasLoc=glGetUniformLocation(programaVento,"uAtlas");
+    } else fprintf(stderr,"Aviso: shader do vento indisponivel; folhas paradas.\n");
     programaLava=criaPrograma(vertLava,fragLava);
     if (programaLava) tempoLavaLoc=glGetUniformLocation(programaLava,"uTempo");
     else fprintf(stderr,"Aviso: shader da lava indisponivel; lava sem animacao.\n");
@@ -2256,6 +2330,38 @@ static void desenhaAgua(void)
 #endif
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glUseProgram(0); glEnable(GL_LIGHTING);
+}
+
+/* Liga o programa do vento para a passada de recorte (desenhaOpacos).
+   A matriz do modelo e da vista, neste ponto, é só a da câmera: a
+   inversa dela leva do olho ao mundo. Como a câmera só gira e anda, a
+   inversa é a rotação transposta e a translação desfeita. */
+static void ligaVento(void)
+{
+    GLfloat v[16], m[16], ligada[5];
+    int i, j;
+
+    if (!ventoNasPlantas || !programaVento) return;
+    glGetFloatv(GL_MODELVIEW_MATRIX, v);
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++) m[j * 4 + i] = v[i * 4 + j];  /* transposta */
+    for (i = 0; i < 3; i++)
+        m[12 + i] = -(m[i] * v[12] + m[4 + i] * v[13] + m[8 + i] * v[14]);
+    m[3] = m[7] = m[11] = 0.0f; m[15] = 1.0f;
+    for (i = 0; i < 5; i++) ligada[i] = glIsEnabled(GL_LIGHT0 + i) ? 1.0f : 0.0f;
+
+    glUseProgram(programaVento);
+    glUniform1f(ventoTempoLoc, glutGet(GLUT_ELAPSED_TIME) / 1000.0f);
+    glUniformMatrix4fv(ventoMundoLoc, 1, GL_FALSE, m);
+    glUniform1fv(ventoLigadaLoc, 5, ligada);
+    glUniform1f(ventoIluminacaoLoc, glIsEnabled(GL_LIGHTING) ? 1.0f : 0.0f);
+    glUniform1f(ventoNeblinaLoc, glIsEnabled(GL_FOG) ? 1.0f : 0.0f);
+    glUniform1i(ventoAtlasLoc, 0);
+}
+
+static void desligaVento(void)
+{
+    if (programaVento) glUseProgram(0);
 }
 
 /* Faces da lava, com o programa da lava. A lava é opaca: escreve na
@@ -3827,9 +3933,10 @@ void posProcessamento(void)
     for (i = 0; i < LUZES_DE_BLOCO; i++) glDisable(GL_LIGHT1 + i);
 }
 
-/* tecla B */
+/* tecla B: liga e desliga o balanço das folhas e plantas */
 void alternaVento(void)
 {
+    ventoNasPlantas = !ventoNasPlantas;
 }
 
 

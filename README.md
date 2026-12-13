@@ -117,6 +117,7 @@ Rode o jogo **de dentro da pasta do projeto**: ele lê da pasta atual o `atlas.p
 | N / T | Pular para a noite ou o dia / ciclo rápido |
 | O | Sol / lâmpada pontual |
 | X | Atlas / texturas procedurais |
+| B | Liga / desliga o vento nas folhas e plantas |
 | I | Demonstração de iluminação (nela, 1 a 3 escolhem as componentes da luz, F / G o sombreamento e E a emissão) |
 | K / H | Ir 4 pedaços à frente / voltar ao início |
 | ESC | Pausa, ou voltar das instruções |
