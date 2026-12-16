@@ -78,7 +78,8 @@
  *   Tab          liberar / capturar o cursor; clique também captura
  *   F5 ou V      alternar terceira (início) / primeira pessoa
  *   P            alternar perspectiva / ortográfica
- *   N / T        pular para a noite ou o dia / ciclo de dia e noite rápido
+ *   N / T        pular para a noite ou o dia / ciclo rápido (desligadas
+ *                enquanto vale o desafio das noites, ver relogioLivre)
  *   O            alternar sol (direcional) / lâmpada (pontual)
  *   X            alternar atlas / texturas procedurais
  *   K / H        ir 4 pedaços à frente / voltar ao início (demonstração
@@ -518,7 +519,7 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define ATRASO_COLETA 0.5f      /* s antes de poder recolher o item solto */
 
 /* inimigos */
-#define MAX_INIMIGOS       5
+#define MAX_INIMIGOS       10
 #define LARGURA_INIMIGO    0.6f     /* a caixa é igual à do personagem */
 #define ALTURA_INIMIGO     1.8f
 #define VELOCIDADE_INIMIGO 2.5f     /* blocos por segundo */
@@ -529,9 +530,14 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define RECUO_VERTICAL     4.5f
 #define DANO_ESPADA        5        /* o mesmo, com a espada na mão */
 #define RECUO_ESPADA       1.6f     /* a espada empurra isto vezes mais */
-#define INTERVALO_SPAWN    3.0f     /* s entre tentativas de surgir */
+#define INTERVALO_SPAWN    1.8f     /* s entre tentativas de surgir */
 #define DISTANCIA_SPAWN    6.0f     /* surgem a pelo menos isto do jogador */
 #define DESAPARECEM_DE_DIA 1        /* 1: somem ao amanhecer, sem deixar item */
+
+/* desafio: sobreviver às noites e abater inimigos até o último amanhecer */
+#define NOITES_DESAFIO     2
+#define ABATES_DESAFIO     15
+#define SOL_DO_INICIO      60.0f    /* graus: a partida começa de manhã */
 
 /* tipos de inimigo */
 #define INIMIGO_ZUMBI      0
@@ -968,6 +974,8 @@ void danoDeQueda(float impacto);    /* velocidade vertical ao tocar o chão */
 void recomecaPartida(void);         /* vida cheia, no início do mundo */
 extern int   causaDaMorte;          /* a CAUSA_ do último dano */
 extern float clarao;                /* s restantes de tela avermelhada */
+extern int   noitesVencidas, abates;
+extern float tempoDesafio;          /* s de jogo desde o início da partida */
 static float comportaEsqueleto(Inimigo *e, float distancia, float dt);
 static void  desenhaEsqueleto(const Inimigo *e);
 static float comportaCreeper(Inimigo *e, float distancia, float dt);
@@ -4535,7 +4543,7 @@ Cor c = { a.r + (b.r - a.r) * t,
 #define INCLINACAO_SOL (25.0f * PI / 180.0f)    /* o caminho do sol é inclinado, para as faces +z e -z também receberem luz */
 
 float brilhoDoCeu = 1.0f;       /* 0,25 noite a 1 dia; escurece a água */
-float anguloSol = 60.0f;        /* graus: 0 nasce, 90 meio-dia, 180 se põe, 270 meia-noite */
+float anguloSol = SOL_DO_INICIO;        /* graus: 0 nasce, 90 meio-dia, 180 se põe, 270 meia-noite */
 float duracaoCiclo = 180.0f;    /* segundos por volta; a tecla T alterna com 20 */
 
 Cor corHorizonte = { 0.53f, 0.81f, 0.92f };     /* a cada quadro, essas cores são atualizadas */
@@ -5330,6 +5338,7 @@ static void surgeEDesaparece(float dt)
     for (tentativa = 0; tentativa < 20; tentativa++) {
         /* perto do personagem, até 16 colunas para cada lado; o rand()
            serve aqui: o lugar em que o zumbi surge não precisa se repetir */
+        int sorteio = rand() % 4;       /* metade zumbis, 1/4 de cada outro */
         int x = (int)floorf(jogadorX) + rand() % 33 - 16;
         int z = (int)floorf(jogadorZ) + rand() % 33 - 16;
         float dx = x + 0.5f - jogadorX, dz = z + 0.5f - jogadorZ;
@@ -5338,7 +5347,9 @@ static void surgeEDesaparece(float dt)
         if (dx * dx + dz * dz < DISTANCIA_SPAWN * DISTANCIA_SPAWN) continue;
         y = chaoParaSurgir(x, z);
         if (y < 0) continue;
-        criaInimigo(rand() % 3, x + 0.5f, (float)y, z + 0.5f);  /* INIMIGO_ */
+        criaInimigo(sorteio == 0 ? INIMIGO_ESQUELETO :
+                    sorteio == 1 ? INIMIGO_CREEPER : INIMIGO_ZUMBI,
+                    x + 0.5f, (float)y, z + 0.5f);
         return;
     }
 }
@@ -5409,6 +5420,7 @@ void atacaInimigo(int i)
     e->vy = RECUO_VERTICAL;
 
     if (e->vida <= 0) {
+        abates++;                           /* só conta o que o jogador matou */
         criaItem(e->tipo == INIMIGO_ESQUELETO ? ESQUELETO_OSSO :
                  e->tipo == INIMIGO_CREEPER   ? CREEPER_PELE : ZUMBI_PELE,
                  e->x, e->y, e->z);
@@ -5974,6 +5986,30 @@ static void desenhaCreeper(const Inimigo *e)
     glPopMatrix();
 }
 
+/* ------------------------------------------------------------------ */
+/* Desafio                                                            */
+/* Cada passagem da noite para o dia (ehNoite, pelo ângulo do sol) é  */
+/* uma noite vencida. No amanhecer da última, os abates decidem entre */
+/* vitória e derrota.                                                 */
+/* ------------------------------------------------------------------ */
+
+int   noitesVencidas = 0, abates = 0;
+float tempoDesafio = 0.0f;
+static int eraNoite = 0;
+
+static void atualizaDesafio(float dt)
+{
+    int noite = ehNoite();
+
+    tempoDesafio += dt;
+    if (eraNoite && !noite && ++noitesVencidas >= NOITES_DESAFIO) {
+        int venceu = abates >= ABATES_DESAFIO;
+        s11_efeito(venceu ? "sons/vitoria.wav" : "sons/derrota.wav");
+        terminaPartida(venceu ? ESTADO_VITORIA : ESTADO_DERROTA);
+    }
+    eraNoite = noite;
+}
+
 /* Renascer ou voltar ao menu: tudo recomeça, menos o mundo editado */
 void recomecaPartida(void)
 {
@@ -5981,6 +6017,9 @@ void recomecaPartida(void)
     numFlechas = 0;
     clarao = 0.0f;
     empurraoX = empurraoZ = 0.0f;
+    noitesVencidas = abates = eraNoite = 0;
+    tempoDesafio = 0.0f;
+    anguloSol = SOL_DO_INICIO;
 }
 
 /* a cada quadro de jogo, com o tempo de quadro */
@@ -5991,6 +6030,7 @@ void atualizaCombate(float dt)
     atualizaQuebra(dt);
     atualizaFlechas(dt);
     atualizaEmpurrao(dt);
+    if (estadoJogo == ESTADO_JOGANDO) atualizaDesafio(dt);  /* a flecha pode ter matado */
 }
 
 /* Em primeira pessoa, por cima da cena: braço e ferramenta presos à
@@ -6037,10 +6077,11 @@ void alternaFerramenta(void)
     progressoQuebra = 0.0f;
 }
 
-/* 1 se as teclas N e T podem mudar o relógio do dia */
+/* 1 se as teclas N e T podem mudar o relógio do dia. O desafio vale a
+   partida inteira e é contado pelo sol, então ficam desligadas. */
 int relogioLivre(void)
 {
-    return 1;
+    return 0;
 }
 
 
@@ -7582,7 +7623,7 @@ static void desenhaInstrucoes(void)
         { "V ou F5",                "alternar primeira/terceira pessoa" },
         { "P",                      "alternar perspectiva/ortografica" },
         { "+ / -",                  "aproximar ou afastar" },
-        { "N / T",                  "dia ou noite / ciclo rapido" },
+        { "B",                      "ligar ou desligar o vento nas plantas" },
         { "O",                      "sol ou lampada pontual" },
         { "X",                      "atlas ou texturas procedurais" },
         { "I",                      "demonstracao de iluminacao" },
@@ -7633,18 +7674,30 @@ static void desenhaInformacoes(void)
     escreve(FONTE, 14.0f, alturaJanela - 28.0f, texto);
 }
 
-/* por cima do jogo: a ferramenta na mão, o progresso da quebra e o clarão
-   vermelho do dano, que se apaga sozinho */
+/* por cima do jogo: o desafio, a ferramenta na mão, o progresso da quebra
+   e o clarão vermelho do dano, que se apaga sozinho */
 void desenhaHudCombate(void)
 {
     static const char *nomes[NUM_FERRAMENTAS] = { "Mão", "Picareta", "Espada" };
     float cx = larguraJanela / 2.0f, cy = alturaJanela / 2.0f;
-    float x0, y0, largura, altura;
+    float x0, y0, largura, altura, meia;
+    char texto[64];
 
     limitesBarraItens(&x0, &y0, &largura, &altura);
     glColor3f(1.0f, 1.0f, 1.0f);
     escreve(FONTE, x0 + largura - 4.0f - larguraTexto(FONTE, nomes[ferramenta]),
             y0 + altura + 10.0f, nomes[ferramenta]);
+
+    sprintf(texto, "Noite %d/%d · Abates %d/%d", noitesVencidas + 1, NOITES_DESAFIO,
+            abates, ABATES_DESAFIO);
+    meia = larguraTexto(FONTE, texto) / 2.0f + 14.0f;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(0.02f, 0.02f, 0.03f, 0.65f);
+    retangulo(cx - meia, alturaJanela - 72.0f, cx + meia, alturaJanela - 42.0f);
+    glDisable(GL_BLEND);
+    glColor3f(1.0f, 0.86f, 0.30f);
+    desenhaTextoCentralizado(FONTE, cx, alturaJanela - 62.0f, texto);
 
     if (progressoQuebra > 0.0f) {
         glColor3f(0.0f, 0.0f, 0.0f);
@@ -7662,7 +7715,7 @@ void desenhaHudCombate(void)
     }
 }
 
-/* tela de morte, sobre a cena escurecida */
+/* telas de morte, vitória e derrota, sobre a cena escurecida */
 void desenhaTelaFinal(void)
 {
     static const char *causas[] = {         /* na ordem das CAUSA_ */
@@ -7673,12 +7726,23 @@ void desenhaTelaFinal(void)
         "Você tentou nadar na lava"
     };
     float cx = larguraJanela / 2.0f;
+    int vitoria = estadoJogo == ESTADO_VITORIA, morte = estadoJogo == ESTADO_MORTO;
+    char resumo[96];
 
-    glColor3f(0.95f, 0.25f, 0.20f);
-    desenhaTextoCentralizado(FONTE_TITULO, cx, alturaJanela * 0.72f, "VOCÊ MORREU");
+    if (vitoria) glColor3f(0.45f, 0.95f, 0.40f);
+    else         glColor3f(0.95f, 0.25f, 0.20f);
+    desenhaTextoCentralizado(FONTE_TITULO, cx, alturaJanela * 0.72f,
+                             vitoria ? "VITÓRIA" : morte ? "VOCÊ MORREU"
+                                                         : "PRAZO ESGOTADO");
     glColor3f(1.0f, 1.0f, 1.0f);
-    desenhaTextoCentralizado(FONTE, cx, alturaJanela * 0.65f, causas[causaDaMorte]);
-    desenhaBotao(0, "RENASCER");
+    desenhaTextoCentralizado(FONTE, cx, alturaJanela * 0.65f,
+                             vitoria ? "Você sobreviveu às noites e abateu inimigos suficientes" :
+                             morte   ? causas[causaDaMorte] :
+                                       "Amanheceu e faltaram abates");
+    sprintf(resumo, "Tempo: %d:%02d   Abates: %d/%d", (int)tempoDesafio / 60,
+            (int)tempoDesafio % 60, abates, ABATES_DESAFIO);
+    desenhaTextoCentralizado(FONTE, cx, alturaJanela * 0.60f, resumo);
+    desenhaBotao(0, morte ? "RENASCER" : "JOGAR DE NOVO");
     desenhaBotao(1, "MENU PRINCIPAL");
 }
 
