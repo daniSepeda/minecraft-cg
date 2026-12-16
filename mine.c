@@ -507,6 +507,9 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define DANO_CONTATO      2     /* vida perdida a cada contato com um inimigo */
 #define INVULNERAVEL_TEMPO 1.0f /* s sem perder vida depois de um contato */
 
+#define ALTURA_SEM_DANO  3.0f   /* queda, em blocos, que ainda não machuca */
+#define DURACAO_CLARAO   0.35f  /* s de tela avermelhada depois de um dano */
+
 /* itens soltos */
 #define MAX_ITENS     128
 #define LADO_ITEM     0.25f     /* o item é um cubo pequeno */
@@ -920,6 +923,11 @@ extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
  * desafio. Definidos na seção COMBATE E OBJETIVO.
  */
 void danoJogador(int quantidade, int causa);    /* causa: CAUSA_ */
+void danoDeQueda(float impacto);    /* velocidade vertical ao tocar o chão */
+void recomecaPartida(void);         /* vida cheia, no início do mundo */
+extern int   causaDaMorte;          /* a CAUSA_ do último dano */
+extern float clarao;                /* s restantes de tela avermelhada */
+void s11_efeito(const char *arquivo);       /* um som curto de sons/ */
 void atualizaCombate(float dt);     /* a cada quadro de jogo, em atualiza() */
 void desenhaMao(void);              /* ferramenta na mão, em primeira pessoa */
 void desenhaHudCombate(void);       /* por cima do jogo, em desenhaInterface() */
@@ -4206,9 +4214,12 @@ void moveJogador(float dx, float dy, float dz)
     int b = moveCaixa(&jogadorX, &jogadorY, &jogadorZ,
                       LARGURA_JOGADOR, ALTURA_JOGADOR, dx, dy, dz);
 
+    float impacto = velocidadeY;
+
     jogadorNoChao = (b & BLOQ_BAIXO) != 0;
     if (b & (BLOQ_BAIXO | BLOQ_CIMA))
         velocidadeY = 0.0f;                 /* pisou ou bateu a cabeça */
+    if (jogadorNoChao) danoDeQueda(impacto);
 }
 
 /* ================================================================== */
@@ -5282,14 +5293,8 @@ void atualizaInimigos(float dt)
             fabsf(e->x - jogadorX) < LARGURA_INIMIGO / 2.0f + LARGURA_JOGADOR / 2.0f &&
             fabsf(e->z - jogadorZ) < LARGURA_INIMIGO / 2.0f + LARGURA_JOGADOR / 2.0f &&
             e->y < jogadorY + ALTURA_JOGADOR && jogadorY < e->y + ALTURA_INIMIGO) {
-            vidaJogador -= DANO_CONTATO;
             invulnerabilidade = INVULNERAVEL_TEMPO;
-            tituloSujo = 1;
-            s11_dano_jogador(vidaJogador <= 0); /* um som por dano efetivo */
-            if (vidaJogador <= 0) {
-                reapareceJogador();
-                return;                     /* o vetor foi esvaziado */
-            }
+            danoJogador(DANO_CONTATO, CAUSA_INIMIGO);
         }
     }
 }
@@ -5388,41 +5393,63 @@ int ehNoite(void)
 /* ================================================================== */
 
 
-/* Tira vida do jogador. Por enquanto, sem tela de morte: na vida zero,
-   ele reaparece no início. */
+int   causaDaMorte = CAUSA_INIMIGO;
+float clarao = 0.0f;
+
+/* O jogo para e o cursor fica livre para os botões da tela final */
+static void terminaPartida(EstadoJogo fim)
+{
+    estadoJogo = fim;
+    botaoSelecionado = 0;
+    liberaCursor();
+}
+
+/* Todo dano do jogador passa por aqui. Com a vida em zero, abre a tela
+   de morte. Quem chama decide se a invulnerabilidade vale. */
 void danoJogador(int quantidade, int causa)
 {
-    (void)causa;
+    if (estadoJogo != ESTADO_JOGANDO) return;   /* já morreu neste quadro */
     vidaJogador -= quantidade;
+    if (vidaJogador < 0) vidaJogador = 0;
+    causaDaMorte = causa;
+    clarao = DURACAO_CLARAO;
     tituloSujo = 1;
-    s11_dano_jogador(vidaJogador <= 0);
-    if (vidaJogador <= 0) reapareceJogador();
+    s11_dano_jogador(vidaJogador == 0);
+    if (vidaJogador == 0) terminaPartida(ESTADO_MORTO);
+}
+
+/* Queda: a altura sai da velocidade do impacto, h = v^2 / 2g. Cada bloco
+   além de ALTURA_SEM_DANO tira 1 de vida; o arredondamento absorve o
+   pedaço de quadro a mais que a velocidade ganha antes do toque. Água e
+   lava amortecem. */
+void danoDeQueda(float impacto)
+{
+    float altura = impacto * impacto / (2.0f * GRAVIDADE);
+    int dano = (int)floorf(altura - ALTURA_SEM_DANO + 0.5f);
+    int pes = blocoNoMundo((int)floorf(jogadorX), (int)floorf(jogadorY + 0.1f),
+                           (int)floorf(jogadorZ));
+
+    if (impacto >= 0.0f || dano <= 0 || pes == AGUA || pes == LAVA) return;
+    s11_efeito("sons/queda.wav");
+    danoJogador(dano, CAUSA_QUEDA);
+}
+
+/* Renascer ou voltar ao menu: tudo recomeça, menos o mundo editado */
+void recomecaPartida(void)
+{
+    reapareceJogador();
+    clarao = 0.0f;
 }
 
 /* a cada quadro de jogo, com o tempo de quadro */
 void atualizaCombate(float dt)
 {
-    (void)dt;
+    if (clarao > 0.0f) clarao -= dt;
 }
 
 /* em primeira pessoa, por cima da cena */
 void desenhaMao(void)
 {
-}
-
-/* por cima do jogo, na interface 2D */
-void desenhaHudCombate(void)
-{
-}
-
-/* telas de morte, vitória e derrota, sobre a cena escurecida */
-void desenhaTelaFinal(void)
-{
-}
-
-void tecladoTelaFinal(unsigned char tecla)
-{
-    (void)tecla;
 }
 
 /* tecla C */
@@ -5990,6 +6017,8 @@ void s11_deserto_fim(void)
 }
 
 /* --- combate e objetivo --- */
+
+void s11_efeito(const char *arquivo) { tocar(arquivo); }
 
 
 /* ================================================================== */
@@ -6711,7 +6740,8 @@ static int numeroBotoesTela(void)
 {
     if (estadoJogo == ESTADO_MENU_PRINCIPAL) return 2;
     if (estadoJogo == ESTADO_PAUSADO) return 3;
-    return 0; /* instrucoes: retorno pelo teclado */
+    if (estadoJogo == ESTADO_INSTRUCOES) return 0;  /* retorno pelo teclado */
+    return 2;                               /* morte, vitória e derrota */
 }
 
 static void acionaBotaoTela(int indice)
@@ -6727,6 +6757,11 @@ static void acionaBotaoTela(int indice)
         } else exit(0);
     } else if (estadoJogo == ESTADO_INSTRUCOES) {
         estadoJogo = ESTADO_PAUSADO;
+        botaoSelecionado = 0;
+    } else {                                /* morte, vitória e derrota */
+        recomecaPartida();
+        if (indice == 0) fechaMenu();
+        else estadoJogo = ESTADO_MENU_PRINCIPAL;
         botaoSelecionado = 0;
     }
 }
@@ -6995,6 +7030,46 @@ static void desenhaInformacoes(void)
     glDisable(GL_TEXTURE_2D);
     glColor3f(1.0f, 1.0f, 1.0f);
     escreve(FONTE, 14.0f, alturaJanela - 28.0f, texto);
+}
+
+/* por cima do jogo: o clarão vermelho do dano, que se apaga sozinho */
+void desenhaHudCombate(void)
+{
+    if (clarao > 0.0f) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(0.80f, 0.0f, 0.0f, 0.45f * clarao / DURACAO_CLARAO);
+        retangulo(0, 0, larguraJanela, alturaJanela);
+        glDisable(GL_BLEND);
+    }
+}
+
+/* tela de morte, sobre a cena escurecida */
+void desenhaTelaFinal(void)
+{
+    static const char *causas[] = {         /* na ordem das CAUSA_ */
+        "Um zumbi pegou você",
+        "Você caiu de muito alto",
+        "Uma flecha acertou você",
+        "Um creeper explodiu perto de você",
+        "Você tentou nadar na lava"
+    };
+    float cx = larguraJanela / 2.0f;
+
+    glColor3f(0.95f, 0.25f, 0.20f);
+    desenhaTextoCentralizado(FONTE_TITULO, cx, alturaJanela * 0.72f, "VOCÊ MORREU");
+    glColor3f(1.0f, 1.0f, 1.0f);
+    desenhaTextoCentralizado(FONTE, cx, alturaJanela * 0.65f, causas[causaDaMorte]);
+    desenhaBotao(0, "RENASCER");
+    desenhaBotao(1, "MENU PRINCIPAL");
+}
+
+/* Sem a barra de espaço: quem morre pulando recomeçaria sem ver a tela */
+void tecladoTelaFinal(unsigned char tecla)
+{
+    if (tecla == 9) botaoSelecionado = (botaoSelecionado + 1) % 2;
+    else if (tecla == 13) acionaBotaoTela(botaoSelecionado);
+    else if (tolower(tecla) == 'q') exit(0);
 }
 
 void movimentoInterface(int x, int y)
