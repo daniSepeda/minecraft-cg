@@ -70,9 +70,10 @@
  *   Setas < >    girar o olhar
  *   Espaço       pular (só apoiado no chão)
  *   Mouse        direção do olhar
- *   Botão esq.   quebrar o bloco sob a mira, ou atacar um inimigo
+ *   Botão esq.   atacar um inimigo, ou quebrar o bloco (segurando)
  *   Botão dir.   colocar o bloco da barra, encostado na face mirada
  *   1 a 9, roda  escolher o espaço da barra de itens
+ *   C            trocar o que está na mão: nada, picareta ou espada
  *   + -          aproximar / afastar (campo de visão)
  *   Tab          liberar / capturar o cursor; clique também captura
  *   F5 ou V      alternar terceira (início) / primeira pessoa
@@ -526,9 +527,19 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define DANO_ATAQUE        2        /* vida tirada por golpe do jogador */
 #define RECUO_HORIZONTAL   7.0f     /* velocidade do empurrão, blocos/s */
 #define RECUO_VERTICAL     4.5f
+#define DANO_ESPADA        5        /* o mesmo, com a espada na mão */
+#define RECUO_ESPADA       1.6f     /* a espada empurra isto vezes mais */
 #define INTERVALO_SPAWN    3.0f     /* s entre tentativas de surgir */
 #define DISTANCIA_SPAWN    6.0f     /* surgem a pelo menos isto do jogador */
 #define DESAPARECEM_DE_DIA 1        /* 1: somem ao amanhecer, sem deixar item */
+
+/* ferramentas na mão (tecla C) */
+#define FERRAMENTA_MAO      0
+#define FERRAMENTA_PICARETA 1
+#define FERRAMENTA_ESPADA   2
+#define NUM_FERRAMENTAS     3
+#define FATOR_PICARETA     3.0f     /* pedra, arenito e tijolo: 3x mais rápido */
+#define DURACAO_GOLPE      0.28f    /* s da animação do braço */
 
 /* causas de dano do jogador (danoJogador), para a tela de morte */
 #define CAUSA_INIMIGO  0
@@ -927,6 +938,12 @@ void danoDeQueda(float impacto);    /* velocidade vertical ao tocar o chão */
 void recomecaPartida(void);         /* vida cheia, no início do mundo */
 extern int   causaDaMorte;          /* a CAUSA_ do último dano */
 extern float clarao;                /* s restantes de tela avermelhada */
+extern int   ferramenta;            /* FERRAMENTA_ na mão */
+extern int   quebrando;             /* 1 com o botão esquerdo segurado */
+extern float progressoQuebra;       /* 0 a 1, do bloco sendo quebrado */
+void iniciaGolpe(void);
+float anguloGolpe(void);            /* graus que o braço avança na animação */
+static void desenhaFerramenta(void);    /* em pé, com o cabo na origem */
 void s11_efeito(const char *arquivo);       /* um som curto de sons/ */
 void atualizaCombate(float dt);     /* a cada quadro de jogo, em atualiza() */
 void desenhaMao(void);              /* ferramenta na mão, em primeira pessoa */
@@ -4367,6 +4384,8 @@ void desenhaJogador(void)
     float xPerna = LARGURA_PERNA / 2.0f;                /* centro de cada perna */
     float xBraco = (LARGURA_TRONCO + LARGURA_BRACO) / 2.0f;
     float angulo = BALANCO_MAXIMO * amplitudeCaminhada * sinf(faseCaminhada);
+    float bracoDireito = angulo + anguloGolpe() +
+                         (ferramenta != FERRAMENTA_MAO ? 35.0f : 0.0f);
 
     glPushMatrix();
     glTranslatef(jogadorX, jogadorY, jogadorZ);         /* pés, centro da caixa */
@@ -4382,7 +4401,20 @@ void desenhaJogador(void)
 
     /* braços: manga curta e mão, em sentido oposto à perna do mesmo lado */
     membro(-xBraco, ombro, -angulo, LARGURA_BRACO, CAMISA, PELE, 0.45f);
-    membro( xBraco, ombro,  angulo, LARGURA_BRACO, CAMISA, PELE, 0.45f);
+    membro( xBraco, ombro,  bracoDireito, LARGURA_BRACO, CAMISA, PELE, 0.45f);
+
+    /* a ferramenta acompanha a mão: as mesmas transformações do braço,
+       até a ponta dele, e então inclinada para a frente e para fora, para
+       aparecer também por trás do corpo */
+    glPushMatrix();
+    glTranslatef(xBraco, ombro, 0.0f);
+    glRotatef(bracoDireito, 1.0f, 0.0f, 0.0f);
+    glTranslatef(0.0f, -COMPRIMENTO_MEMBRO + 0.06f, 0.0f);
+    glRotatef(-22.0f, 0.0f, 0.0f, 1.0f);
+    glRotatef(-55.0f, 1.0f, 0.0f, 0.0f);
+    glRotatef(90.0f, 0.0f, 1.0f, 0.0f);
+    desenhaFerramenta();
+    glPopMatrix();
 
     /* cabeça, de ombro até ombro + LADO_CABECA (perto de ALTURA_JOGADOR) */
     caixa(PELE, -meiaCabeca, ombro, -meiaCabeca,
@@ -4946,13 +4978,17 @@ void colocaBlocoMirado(void)
 
 /* Um clique, por evento (glutMouseFunc): o esquerdo ataca o inimigo sob
    a mira, se houver (ele só é alvo se estiver mais perto que o bloco), e
-   senão quebra o bloco; o direito coloca. Usa o resultado do quadro. */
+   senão começa a quebrar o bloco, o que continua enquanto o botão estiver
+   segurado (atualizaQuebra); o direito coloca. Usa o resultado do quadro. */
 void cliqueEdicao(int botao)
 {
     if (botao == GLUT_LEFT_BUTTON) {
+        quebrando = 1;
+        iniciaGolpe();
+        if (ferramenta == FERRAMENTA_ESPADA) s11_efeito("sons/espada.wav");
         if (inimigoMirado >= 0)  atacaInimigo(inimigoMirado);
-        else if (alvo.acertou)   quebraBloco();
     } else if (botao == GLUT_RIGHT_BUTTON && alvo.acertou) {
+        iniciaGolpe();
         colocaBlocoMirado();
     }
 }
@@ -5306,14 +5342,16 @@ void atacaInimigo(int i)
     Inimigo *e = &inimigos[i];
     float dx = e->x - jogadorX, dz = e->z - jogadorZ;
     float distancia = sqrtf(dx * dx + dz * dz);
+    int   espada = ferramenta == FERRAMENTA_ESPADA;
+    float recuo = RECUO_HORIZONTAL * (espada ? RECUO_ESPADA : 1.0f);
 
     if (distancia < 0.001f) { dx = 0.0f; dz = -1.0f; distancia = 1.0f; }
 
     s11_hit(e->x, e->y + 1.0f, e->z);       /* som e fragmentos (semana 11) */
-    e->vida -= DANO_ATAQUE;
+    e->vida -= espada ? DANO_ESPADA : DANO_ATAQUE;
     e->ferido = 0.3f;
-    e->kx = dx / distancia * RECUO_HORIZONTAL;
-    e->kz = dz / distancia * RECUO_HORIZONTAL;
+    e->kx = dx / distancia * recuo;
+    e->kz = dz / distancia * recuo;
     e->vy = RECUO_VERTICAL;
 
     if (e->vida <= 0) {
@@ -5401,6 +5439,7 @@ static void terminaPartida(EstadoJogo fim)
 {
     estadoJogo = fim;
     botaoSelecionado = 0;
+    quebrando = 0;
     liberaCursor();
 }
 
@@ -5441,20 +5480,180 @@ void recomecaPartida(void)
     clarao = 0.0f;
 }
 
+/* ------------------------------------------------------------------ */
+/* Ferramentas                                                        */
+/* Segurar o botão esquerdo enche progressoQuebra; em 1, o bloco      */
+/* quebra. O tempo de cada tipo está em tempoParaQuebrar, e a picareta */
+/* o divide por FATOR_PICARETA nos blocos de pedra. Mudar de alvo     */
+/* recomeça a contagem.                                               */
+/* ------------------------------------------------------------------ */
+
+int   ferramenta = FERRAMENTA_MAO;
+int   quebrando = 0;
+float progressoQuebra = 0.0f;
+static float golpe = 0.0f;              /* s restantes da animação */
+
+void iniciaGolpe(void) { golpe = DURACAO_GOLPE; }
+
+float anguloGolpe(void) { return 80.0f * sinf(PI * golpe / DURACAO_GOLPE); }
+
+/* segundos segurando o botão até o bloco quebrar */
+static float tempoParaQuebrar(int tipo)
+{
+    float rocha = ferramenta == FERRAMENTA_PICARETA ? 1.0f / FATOR_PICARETA : 1.0f;
+
+    if (ehPlanta(tipo)) return 0.05f;
+    switch (tipo) {
+        case PEDRA:   return 2.4f * rocha;
+        case TIJOLO:  return 2.7f * rocha;
+        case ARENITO: return 1.8f * rocha;
+        case TRONCO: case TABUAS: case ARGILA: return 1.2f;
+        case FOLHA: case NUVEM:                return 0.25f;
+        case VIDRO: case LANTERNA: case NEVE:  return 0.4f;
+        default:      return 0.6f;      /* terra, grama, areia e cacto */
+    }
+}
+
+static void atualizaQuebra(float dt)
+{
+    static int x, y, z;                 /* o bloco a que o progresso se refere */
+
+    if (!quebrando || !alvo.acertou || inimigoMirado >= 0) {
+        progressoQuebra = 0.0f;
+        return;
+    }
+    if (alvo.x != x || alvo.y != y || alvo.z != z) {
+        x = alvo.x; y = alvo.y; z = alvo.z;
+        progressoQuebra = 0.0f;
+    }
+    if (golpe <= 0.0f) iniciaGolpe();   /* o braço bate enquanto quebra */
+
+    progressoQuebra += dt / tempoParaQuebrar(blocoNoMundo(x, y, z));
+    if (progressoQuebra >= 1.0f) {
+        progressoQuebra = 0.0f;
+        quebraBloco();
+    }
+}
+
+/* Cada ferramenta é um desenho de pixels, como o coração da vida, em que
+   cada pixel vira um cubinho colorido. A linha 0 é a de cima.
+     M m madeira   P p pedra   A a lâmina   G guarda   . vazio */
+static const char *desenhoPicareta[] = {
+    "..PPpPP..",
+    ".PpPMPpP.",
+    "PP..m..PP",
+    "P...M...P",
+    "....m....",
+    "....M....",
+    "....m....",
+    "....M....",
+    "....m....",
+    "....M....",
+};
+static const char *desenhoEspada[] = {
+    "..a..",
+    ".aAA.",
+    ".aAA.",
+    ".aAA.",
+    ".aAA.",
+    ".aAA.",
+    ".aAA.",
+    ".aAA.",
+    "GGGGG",
+    "..M..",
+    "..m..",
+    "..M..",
+};
+
+#define LADO_CUBINHO 0.06f
+
+static void desenhaFerramenta(void)
+{
+    int picareta = ferramenta == FERRAMENTA_PICARETA;
+    const char **desenho = picareta ? desenhoPicareta : desenhoEspada;
+    int linhas  = picareta ? 10 : 12;
+    int colunas = picareta ? 9 : 5;
+    int i, j, f, v;
+
+    if (ferramenta == FERRAMENTA_MAO) return;
+
+    aplicaMaterial(VAZIO);
+    glDisable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS);
+    for (i = 0; i < linhas; i++)
+        for (j = 0; j < colunas; j++) {
+            switch (desenho[i][j]) {
+                case 'M': glColor3f(0.42f, 0.28f, 0.14f); break;
+                case 'm': glColor3f(0.55f, 0.38f, 0.20f); break;
+                case 'P': glColor3f(0.48f, 0.49f, 0.52f); break;
+                case 'p': glColor3f(0.70f, 0.71f, 0.74f); break;
+                case 'A': glColor3f(0.62f, 0.72f, 0.80f); break;
+                case 'a': glColor3f(0.88f, 0.94f, 0.98f); break;
+                case 'G': glColor3f(0.75f, 0.58f, 0.18f); break;
+                default:  continue;
+            }
+            for (f = 0; f < 6; f++) {
+                glNormal3fv(normaisDaFace[f]);
+                for (v = 0; v < 4; v++)     /* a mão segura o 2º cubinho do cabo */
+                    glVertex3f((j - colunas / 2.0f + verticesDaFace[f][v][0]) * LADO_CUBINHO,
+                               (linhas - 2.5f - i + verticesDaFace[f][v][1]) * LADO_CUBINHO,
+                               (verticesDaFace[f][v][2] - 0.5f) * LADO_CUBINHO);
+            }
+        }
+    glEnd();
+    glEnable(GL_TEXTURE_2D);
+}
+
 /* a cada quadro de jogo, com o tempo de quadro */
 void atualizaCombate(float dt)
 {
     if (clarao > 0.0f) clarao -= dt;
+    golpe = fmaxf(0.0f, golpe - dt);
+    atualizaQuebra(dt);
 }
 
-/* em primeira pessoa, por cima da cena */
+/* Em primeira pessoa, por cima da cena: braço e ferramenta presos à
+   câmera, com uma lente própria (o zoom e a tecla P não os deformam) e a
+   profundidade limpa, para não entrarem nas paredes */
 void desenhaMao(void)
 {
+    float f = anguloGolpe() / 80.0f;        /* 0 parado, 1 no meio do golpe */
+    float balanco = 0.02f * amplitudeCaminhada * sinf(faseCaminhada);
+
+    if (modoCamera != PRIMEIRA_PESSOA || estadoJogo == ESTADO_MENU_PRINCIPAL) return;
+
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_FOG);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    gluPerspective(60.0, (double)larguraJanela / alturaJanela, 0.05, 10.0);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+
+    glTranslatef(0.55f - 0.25f * f, -0.48f + balanco + 0.10f * f, -0.75f - 0.10f * f);
+    glRotatef(12.0f, 0.0f, 1.0f, 0.0f);
+    glRotatef(20.0f - 35.0f * f, 1.0f, 0.0f, 0.0f);
+    caixa(PELE,   -0.07f,  -0.07f,  -0.30f, 0.14f, 0.14f, 0.45f);
+    caixa(CAMISA, -0.075f, -0.075f,  0.15f, 0.15f, 0.15f, 0.50f);
+    glTranslatef(0.0f, 0.04f, -0.24f);
+    glRotatef(-25.0f, 1.0f, 0.0f, 0.0f);
+    glRotatef(70.0f, 0.0f, 1.0f, 0.0f);
+    desenhaFerramenta();
+
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glEnable(GL_FOG);
 }
 
 /* tecla C */
 void alternaFerramenta(void)
 {
+    ferramenta = (ferramenta + 1) % NUM_FERRAMENTAS;
+    progressoQuebra = 0.0f;
 }
 
 /* 1 se as teclas N e T podem mudar o relógio do dia */
@@ -6288,7 +6487,10 @@ void alternaCaptura(void)
    quebra, ataca ou coloca (ver cliqueEdicao). */
 void cliqueMouse(int botao, int estado, int x, int y)
 {
-    if (estado != GLUT_DOWN) return;
+    if (estado != GLUT_DOWN) {
+        if (botao == GLUT_LEFT_BUTTON) quebrando = 0;   /* parou de quebrar */
+        return;
+    }
 
     if (estadoJogo != ESTADO_JOGANDO) {     /* menus e telas finais */
         if (botao == GLUT_LEFT_BUTTON) {
@@ -6974,9 +7176,10 @@ static void desenhaInstrucoes(void)
         { "R (segurando)",          "correr" },
         { "Espaco",                 "pular" },
         { "Mouse / setas",          "olhar ao redor" },
-        { "Botao esquerdo",         "quebrar bloco / atacar" },
+        { "Botao esquerdo",         "atacar / segurar para quebrar bloco" },
         { "Botao direito",          "colocar o bloco da barra" },
         { "1 a 9 / roda",           "escolher o espaco da barra" },
+        { "C",                      "mao, picareta ou espada" },
         { "Tab",                    "liberar ou capturar o cursor" },
         { "V ou F5",                "alternar primeira/terceira pessoa" },
         { "P",                      "alternar perspectiva/ortografica" },
@@ -7032,9 +7235,26 @@ static void desenhaInformacoes(void)
     escreve(FONTE, 14.0f, alturaJanela - 28.0f, texto);
 }
 
-/* por cima do jogo: o clarão vermelho do dano, que se apaga sozinho */
+/* por cima do jogo: a ferramenta na mão, o progresso da quebra e o clarão
+   vermelho do dano, que se apaga sozinho */
 void desenhaHudCombate(void)
 {
+    static const char *nomes[NUM_FERRAMENTAS] = { "Mão", "Picareta", "Espada" };
+    float cx = larguraJanela / 2.0f, cy = alturaJanela / 2.0f;
+    float x0, y0, largura, altura;
+
+    limitesBarraItens(&x0, &y0, &largura, &altura);
+    glColor3f(1.0f, 1.0f, 1.0f);
+    escreve(FONTE, x0 + largura - 4.0f - larguraTexto(FONTE, nomes[ferramenta]),
+            y0 + altura + 10.0f, nomes[ferramenta]);
+
+    if (progressoQuebra > 0.0f) {
+        glColor3f(0.0f, 0.0f, 0.0f);
+        retangulo(cx - 42, cy - 34, cx + 42, cy - 22);
+        glColor3f(0.35f, 0.85f, 0.35f);
+        retangulo(cx - 40, cy - 32, cx - 40 + 80 * progressoQuebra, cy - 24);
+    }
+
     if (clarao > 0.0f) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
