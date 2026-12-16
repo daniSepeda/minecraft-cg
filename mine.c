@@ -536,6 +536,7 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 /* tipos de inimigo */
 #define INIMIGO_ZUMBI      0
 #define INIMIGO_ESQUELETO  1
+#define INIMIGO_CREEPER    2
 
 /* esqueleto e flechas */
 #define DISTANCIA_MIN_ARCO 8.0f     /* mais perto que isto, recua */
@@ -548,6 +549,15 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define GRAVIDADE_FLECHA   10.0f
 #define DANO_FLECHA        3
 #define TEMPO_FLECHA_PRESA 4.0f     /* s cravada num bloco antes de sumir */
+
+/* creeper */
+#define DISTANCIA_ACENDE   3.0f     /* acende o pavio a esta distância */
+#define DISTANCIA_APAGA    5.5f     /* e desiste além desta */
+#define TEMPO_PAVIO        1.5f
+#define RAIO_CRATERA       3        /* blocos quebrados em volta */
+#define RAIO_EXPLOSAO      6.5f     /* até onde fere e empurra */
+#define DANO_EXPLOSAO      20       /* no centro; cai até 0 na borda */
+#define EMPURRAO_EXPLOSAO  16.0f    /* blocos/s, idem */
 
 /* ferramentas na mão (tecla C) */
 #define FERRAMENTA_MAO      0
@@ -847,6 +857,7 @@ typedef struct {
     int   tipo;                     /* INIMIGO_ZUMBI, ... */
     float puxada;                   /* esqueleto: corda do arco, de 0 a 1 */
     float recarga;                  /* esqueleto: s até puxar de novo */
+    float pavio;                    /* creeper: s de pavio aceso */
 } Inimigo;
 
 extern Inimigo inimigos[MAX_INIMIGOS];
@@ -959,6 +970,10 @@ extern int   causaDaMorte;          /* a CAUSA_ do último dano */
 extern float clarao;                /* s restantes de tela avermelhada */
 static float comportaEsqueleto(Inimigo *e, float distancia, float dt);
 static void  desenhaEsqueleto(const Inimigo *e);
+static float comportaCreeper(Inimigo *e, float distancia, float dt);
+static void  desenhaCreeper(const Inimigo *e);
+static void  explode(float x, float y, float z);
+void s11_explosao(float x, float y, float z);
 void desenhaFlechas(void);
 void s11_rastro(float x, float y, float z);     /* atrás da flecha */
 extern int   ferramenta;            /* FERRAMENTA_ na mão */
@@ -5197,6 +5212,7 @@ int criaInimigo(int tipo, float x, float y, float z)
     e->tipo = tipo;
     e->puxada = 0.0f;
     e->recarga = INTERVALO_TIRO;
+    e->pavio = 0.0f;
     return 1;
 }
 
@@ -5234,6 +5250,7 @@ void atualizaInimigo(Inimigo *e, float dt)
     if (distancia > 0.001f)
         e->yaw = atan2f(dx, -dz) * 180.0f / PI;
     if (e->tipo == INIMIGO_ESQUELETO) sentido = comportaEsqueleto(e, distancia, dt);
+    if (e->tipo == INIMIGO_CREEPER)   sentido = comportaCreeper(e, distancia, dt);
     if (distancia > 0.001f) {
         mx = sentido * dx / distancia;      /* direção unitária no chão */
         mz = sentido * dz / distancia;
@@ -5321,7 +5338,7 @@ static void surgeEDesaparece(float dt)
         if (dx * dx + dz * dz < DISTANCIA_SPAWN * DISTANCIA_SPAWN) continue;
         y = chaoParaSurgir(x, z);
         if (y < 0) continue;
-        criaInimigo(rand() % 2, x + 0.5f, (float)y, z + 0.5f);  /* INIMIGO_ */
+        criaInimigo(rand() % 3, x + 0.5f, (float)y, z + 0.5f);  /* INIMIGO_ */
         return;
     }
 }
@@ -5355,6 +5372,13 @@ void atualizaInimigos(float dt)
 
         atualizaInimigo(e, dt);
 
+        if (e->pavio >= TEMPO_PAVIO) {
+            float x = e->x, y = e->y, z = e->z;
+            removeInimigo(i--);             /* o último do vetor veio para cá */
+            explode(x, y, z);
+            continue;
+        }
+
         if (e->tipo == INIMIGO_ZUMBI && invulnerabilidade <= 0.0f &&
             fabsf(e->x - jogadorX) < LARGURA_INIMIGO / 2.0f + LARGURA_JOGADOR / 2.0f &&
             fabsf(e->z - jogadorZ) < LARGURA_INIMIGO / 2.0f + LARGURA_JOGADOR / 2.0f &&
@@ -5385,7 +5409,8 @@ void atacaInimigo(int i)
     e->vy = RECUO_VERTICAL;
 
     if (e->vida <= 0) {
-        criaItem(e->tipo == INIMIGO_ESQUELETO ? ESQUELETO_OSSO : ZUMBI_PELE,
+        criaItem(e->tipo == INIMIGO_ESQUELETO ? ESQUELETO_OSSO :
+                 e->tipo == INIMIGO_CREEPER   ? CREEPER_PELE : ZUMBI_PELE,
                  e->x, e->y, e->z);
         removeInimigo(i);
         atualizaMira();                     /* o índice mirado mudou */
@@ -5417,6 +5442,7 @@ void desenhaInimigo(const Inimigo *e)
     float angulo  = BALANCO_MAXIMO * e->amplitude * sinf(e->fase);
 
     if (e->tipo == INIMIGO_ESQUELETO) { desenhaEsqueleto(e); return; }
+    if (e->tipo == INIMIGO_CREEPER)   { desenhaCreeper(e); return; }
 
     glPushMatrix();
     glTranslatef(e->x, e->y, e->z);
@@ -5845,12 +5871,116 @@ static void desenhaEsqueleto(const Inimigo *e)
     glPopMatrix();
 }
 
+/* ------------------------------------------------------------------ */
+/* Creeper                                                            */
+/* Chega perto e acende o pavio: para, pisca e incha por TEMPO_PAVIO  */
+/* segundos e explode. Se o jogador se afasta, o pavio se apaga aos   */
+/* poucos e ele volta a perseguir.                                    */
+/* ------------------------------------------------------------------ */
+
+static float empurraoX = 0.0f, empurraoZ = 0.0f;    /* do jogador, blocos/s */
+
+/* devolve o sentido do movimento (ver atualizaInimigo) */
+static float comportaCreeper(Inimigo *e, float distancia, float dt)
+{
+    float altura = fabsf(jogadorY - e->y);
+
+    if (e->pavio > 0.0f) {
+        if (distancia > DISTANCIA_APAGA || altura > DISTANCIA_APAGA)
+            e->pavio = fmaxf(0.0f, e->pavio - dt);
+        else
+            e->pavio += dt;
+    } else if (distancia < DISTANCIA_ACENDE && altura < DISTANCIA_ACENDE) {
+        e->pavio = dt;
+        s11_efeito("sons/pavio.wav");
+    }
+    return e->pavio > 0.0f ? 0.0f : 1.0f;
+}
+
+/* Quebra os blocos numa esfera (sem soltar itens; o piso do mundo, a água
+   e a lava ficam) e fere e empurra o jogador conforme a distância */
+static void explode(float x, float y, float z)
+{
+    int cx = (int)floorf(x), cy = (int)floorf(y + 0.5f), cz = (int)floorf(z);
+    int dx, dy, dz;
+    float px = jogadorX - x, py = jogadorY - y, pz = jogadorZ - z;
+    float distancia = sqrtf(px * px + py * py + pz * pz);
+    float plano = fmaxf(0.001f, sqrtf(px * px + pz * pz));
+    float forca = 1.0f - distancia / RAIO_EXPLOSAO;
+
+    for (dx = -RAIO_CRATERA; dx <= RAIO_CRATERA; dx++)
+        for (dy = -RAIO_CRATERA; dy <= RAIO_CRATERA; dy++)
+            for (dz = -RAIO_CRATERA; dz <= RAIO_CRATERA; dz++) {
+                int bx = cx + dx, by = cy + dy, bz = cz + dz;
+                if (dx * dx + dy * dy + dz * dz > RAIO_CRATERA * RAIO_CRATERA) continue;
+                if (by < 1 || !dentroDoMundo(bx, by, bz) ||
+                    !blocoSelecionavel(blocoNoMundo(bx, by, bz))) continue;
+                colocaBloco(VAZIO, bx, by, bz);
+                registraAlteracao(bx, by, bz, VAZIO);
+            }
+    s11_explosao(x, y + 0.8f, z);
+
+    if (forca <= 0.0f) return;
+    empurraoX = px / plano * forca * EMPURRAO_EXPLOSAO;
+    empurraoZ = pz / plano * forca * EMPURRAO_EXPLOSAO;
+    velocidadeY = 8.0f * forca;
+    danoJogador((int)ceilf(DANO_EXPLOSAO * forca), CAUSA_EXPLOSAO);
+}
+
+/* a velocidade extra da explosão, que se esgota como a dos inimigos */
+static void atualizaEmpurrao(float dt)
+{
+    moveCaixa(&jogadorX, &jogadorY, &jogadorZ, LARGURA_JOGADOR, ALTURA_JOGADOR,
+              empurraoX * dt, 0.0f, empurraoZ * dt);
+    empurraoX -= empurraoX * fminf(1.0f, 4.0f * dt);
+    empurraoZ -= empurraoZ * fminf(1.0f, 4.0f * dt);
+}
+
+/* Quatro pernas curtas, corpo alto, sem braços. Com o pavio aceso ele
+   alterna entre a cor normal e a clara, cada vez mais rápido, e incha. */
+static void desenhaCreeper(const Inimigo *e)
+{
+    float queima = e->pavio / TEMPO_PAVIO;
+    int clara = e->pavio > 0.0f && sinf(e->pavio * (12.0f + 14.0f * queima)) > 0.0f;
+    int pele = e->ferido > 0.0f ? ZUMBI_DANO : clara ? CREEPER_PAVIO : CREEPER_PELE;
+    float angulo = BALANCO_MAXIMO * e->amplitude * sinf(e->fase);
+    float escala = 1.0f + 0.3f * queima;
+    int i;
+
+    glPushMatrix();
+    glTranslatef(e->x, e->y, e->z);
+    glRotatef(-e->yaw, 0.0f, 1.0f, 0.0f);   /* frente do inimigo = -z local */
+    glScalef(escala, escala, escala);
+
+    /* pernas em diagonal andam juntas, penduradas na borda do corpo */
+    for (i = 0; i < 4; i++) {
+        float x = i & 1 ? 0.11f : -0.11f, z = i & 2 ? 0.18f : -0.18f;
+        glPushMatrix();
+        glTranslatef(x, 0.42f, z);
+        glRotatef(i == 0 || i == 3 ? angulo : -angulo, 1.0f, 0.0f, 0.0f);
+        caixa(pele, -0.10f, -0.42f, -0.10f, 0.20f, 0.42f, 0.20f);
+        glPopMatrix();
+    }
+    caixa(pele, -0.20f, 0.40f, -0.12f, 0.40f, 0.80f, 0.24f);
+    caixa(pele, -0.24f, 1.20f, -0.24f, 0.48f, 0.48f, 0.48f);
+
+    /* rosto: dois olhos, o nariz e os cantos da boca */
+    caixa(CREEPER_ROSTO, -0.17f, 1.45f, -0.245f, 0.12f, 0.11f, 0.01f);
+    caixa(CREEPER_ROSTO,  0.05f, 1.45f, -0.245f, 0.12f, 0.11f, 0.01f);
+    caixa(CREEPER_ROSTO, -0.06f, 1.29f, -0.245f, 0.12f, 0.17f, 0.01f);
+    caixa(CREEPER_ROSTO, -0.12f, 1.24f, -0.245f, 0.06f, 0.14f, 0.01f);
+    caixa(CREEPER_ROSTO,  0.06f, 1.24f, -0.245f, 0.06f, 0.14f, 0.01f);
+
+    glPopMatrix();
+}
+
 /* Renascer ou voltar ao menu: tudo recomeça, menos o mundo editado */
 void recomecaPartida(void)
 {
     reapareceJogador();
     numFlechas = 0;
     clarao = 0.0f;
+    empurraoX = empurraoZ = 0.0f;
 }
 
 /* a cada quadro de jogo, com o tempo de quadro */
@@ -5860,6 +5990,7 @@ void atualizaCombate(float dt)
     golpe = fmaxf(0.0f, golpe - dt);
     atualizaQuebra(dt);
     atualizaFlechas(dt);
+    atualizaEmpurrao(dt);
 }
 
 /* Em primeira pessoa, por cima da cena: braço e ferramenta presos à
@@ -6135,7 +6266,8 @@ static void emitir(int tipo, float x, float y, float z, int n, float r, float g,
                                q->x = x + s11entre(-.08f, .08f); q->z = z + s11entre(-.08f, .08f); q->y = y; break;
             case S11_LAVA:     q->total = q->vida = s11entre(.5f, 1.1f); q->vx *= .25f; q->vz *= .25f;
                                q->vy = s11entre(1.6f, 3.2f); q->tamanho = s11entre(.03f, .06f); break;
-            case S11_EXPLOSAO: q->tamanho = s11entre(.2f, .4f); break;
+            case S11_EXPLOSAO: q->tamanho = s11entre(.25f, .55f); q->total = q->vida = s11entre(.3f, .8f);
+                               q->vx *= 4.f; q->vz *= 4.f; q->vy = s11entre(-2.f, 6.f); break;
             case S11_RASTRO:   q->x = x; q->y = y; q->z = z; q->vx = q->vy = q->vz = 0;
                                q->total = q->vida = .35f; q->tamanho = .03f; break;
         }
@@ -6473,6 +6605,16 @@ void s11_efeito(const char *arquivo) { tocar(arquivo); }
 void s11_rastro(float x, float y, float z)
 {
     emitir(S11_RASTRO, x, y, z, 1, .92f, .92f, .92f);
+}
+
+/* clarão laranja que se espalha, fumaça e pedaços de terra */
+void s11_explosao(float x, float y, float z)
+{
+    tocar("sons/explosao.wav");
+    emitir(S11_EXPLOSAO, x, y, z, 45, 1.0f, .55f, .15f);
+    emitir(S11_EXPLOSAO, x, y, z, 20, 1.0f, .85f, .45f);
+    emitir(S11_FUMACA,   x, y, z, 25, .35f, .35f, .35f);
+    emitir(S11_FRAGMENTO, x, y, z, 30, .53f, .37f, .25f);
 }
 
 
