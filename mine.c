@@ -533,6 +533,22 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define DISTANCIA_SPAWN    6.0f     /* surgem a pelo menos isto do jogador */
 #define DESAPARECEM_DE_DIA 1        /* 1: somem ao amanhecer, sem deixar item */
 
+/* tipos de inimigo */
+#define INIMIGO_ZUMBI      0
+#define INIMIGO_ESQUELETO  1
+
+/* esqueleto e flechas */
+#define DISTANCIA_MIN_ARCO 8.0f     /* mais perto que isto, recua */
+#define DISTANCIA_MAX_ARCO 12.0f    /* mais longe que isto, se aproxima */
+#define ALCANCE_ARCO       16.0f
+#define TEMPO_PUXAR        1.0f     /* s puxando a corda */
+#define INTERVALO_TIRO     0.8f     /* s de descanso depois do tiro */
+#define MAX_FLECHAS        32
+#define VELOCIDADE_FLECHA  18.0f    /* na horizontal, blocos/s */
+#define GRAVIDADE_FLECHA   10.0f
+#define DANO_FLECHA        3
+#define TEMPO_FLECHA_PRESA 4.0f     /* s cravada num bloco antes de sumir */
+
 /* ferramentas na mão (tecla C) */
 #define FERRAMENTA_MAO      0
 #define FERRAMENTA_PICARETA 1
@@ -828,6 +844,9 @@ typedef struct {
     float fase, amplitude;          /* animação das pernas */
     float ferido;                   /* s restantes de vermelho */
     int   vida;
+    int   tipo;                     /* INIMIGO_ZUMBI, ... */
+    float puxada;                   /* esqueleto: corda do arco, de 0 a 1 */
+    float recarga;                  /* esqueleto: s até puxar de novo */
 } Inimigo;
 
 extern Inimigo inimigos[MAX_INIMIGOS];
@@ -837,7 +856,7 @@ extern float   invulnerabilidade;   /* s restantes sem levar dano */
 
 int  raioContraCaixa(float ox, float oy, float oz, float dx, float dy, float dz,
                      const float minimo[3], const float maximo[3], float *entrada);
-int  criaInimigo(float x, float y, float z);
+int  criaInimigo(int tipo, float x, float y, float z);
 void atualizaInimigo(Inimigo *e, float dt);
 void atualizaInimigos(float dt);
 void desenhaInimigo(const Inimigo *e);
@@ -938,6 +957,10 @@ void danoDeQueda(float impacto);    /* velocidade vertical ao tocar o chão */
 void recomecaPartida(void);         /* vida cheia, no início do mundo */
 extern int   causaDaMorte;          /* a CAUSA_ do último dano */
 extern float clarao;                /* s restantes de tela avermelhada */
+static float comportaEsqueleto(Inimigo *e, float distancia, float dt);
+static void  desenhaEsqueleto(const Inimigo *e);
+void desenhaFlechas(void);
+void s11_rastro(float x, float y, float z);     /* atrás da flecha */
 extern int   ferramenta;            /* FERRAMENTA_ na mão */
 extern int   quebrando;             /* 1 com o botão esquerdo segurado */
 extern float progressoQuebra;       /* 0 a 1, do bloco sendo quebrado */
@@ -5159,7 +5182,7 @@ int raioContraCaixa(float ox, float oy, float oz, float dx, float dy, float dz,
 /* Criação e remoção. A remoção troca o inimigo pelo último do vetor. */
 /* ------------------------------------------------------------------ */
 
-int criaInimigo(float x, float y, float z)
+int criaInimigo(int tipo, float x, float y, float z)
 {
     Inimigo *e;
 
@@ -5171,6 +5194,9 @@ int criaInimigo(float x, float y, float z)
     e->fase = 0.0f;  e->amplitude = 0.0f;
     e->ferido = 0.0f;
     e->vida = VIDA_INIMIGO;
+    e->tipo = tipo;
+    e->puxada = 0.0f;
+    e->recarga = INTERVALO_TIRO;
     return 1;
 }
 
@@ -5182,7 +5208,9 @@ static void removeInimigo(int i)
 /* ------------------------------------------------------------------ */
 /* Atualização de um inimigo, com o tempo de quadro dt:               */
 /*   perseguição  vetor horizontal até o jogador, normalizado, vezes  */
-/*                velocidade e dt; para a PARADA_INIMIGO do jogador   */
+/*                velocidade e dt; para a PARADA_INIMIGO do jogador.  */
+/*                sentido é 1 (aproxima), 0 (para) ou -1 (recua), e   */
+/*                cada tipo de inimigo decide o seu                   */
 /*   orientação   yaw = atan2(dx, -dz): o inverso de direcaoDoOlhar,  */
 /*                que dá (sen yaw, -cos yaw) para o yaw da câmera     */
 /*   física       gravidade e colisão eixo a eixo, como o personagem; */
@@ -5198,15 +5226,17 @@ void atualizaInimigo(Inimigo *e, float dt)
     float dx = jogadorX - e->x, dz = jogadorZ - e->z;
     float distancia = sqrtf(dx * dx + dz * dz);
     float mx = 0.0f, mz = 0.0f;
+    float sentido = distancia > PARADA_INIMIGO ? 1.0f : 0.0f;
     float antesX = e->x, antesZ = e->z, andou;
     float vx, vz;
     int b;
 
     if (distancia > 0.001f)
         e->yaw = atan2f(dx, -dz) * 180.0f / PI;
-    if (distancia > PARADA_INIMIGO) {
-        mx = dx / distancia;                /* direção unitária no chão */
-        mz = dz / distancia;
+    if (e->tipo == INIMIGO_ESQUELETO) sentido = comportaEsqueleto(e, distancia, dt);
+    if (distancia > 0.001f) {
+        mx = sentido * dx / distancia;      /* direção unitária no chão */
+        mz = sentido * dz / distancia;
     }
 
     vx = mx * VELOCIDADE_INIMIGO + e->kx;
@@ -5291,7 +5321,7 @@ static void surgeEDesaparece(float dt)
         if (dx * dx + dz * dz < DISTANCIA_SPAWN * DISTANCIA_SPAWN) continue;
         y = chaoParaSurgir(x, z);
         if (y < 0) continue;
-        criaInimigo(x + 0.5f, (float)y, z + 0.5f);
+        criaInimigo(rand() % 2, x + 0.5f, (float)y, z + 0.5f);  /* INIMIGO_ */
         return;
     }
 }
@@ -5325,7 +5355,7 @@ void atualizaInimigos(float dt)
 
         atualizaInimigo(e, dt);
 
-        if (invulnerabilidade <= 0.0f &&
+        if (e->tipo == INIMIGO_ZUMBI && invulnerabilidade <= 0.0f &&
             fabsf(e->x - jogadorX) < LARGURA_INIMIGO / 2.0f + LARGURA_JOGADOR / 2.0f &&
             fabsf(e->z - jogadorZ) < LARGURA_INIMIGO / 2.0f + LARGURA_JOGADOR / 2.0f &&
             e->y < jogadorY + ALTURA_JOGADOR && jogadorY < e->y + ALTURA_INIMIGO) {
@@ -5355,7 +5385,8 @@ void atacaInimigo(int i)
     e->vy = RECUO_VERTICAL;
 
     if (e->vida <= 0) {
-        criaItem(ZUMBI_PELE, e->x, e->y, e->z);
+        criaItem(e->tipo == INIMIGO_ESQUELETO ? ESQUELETO_OSSO : ZUMBI_PELE,
+                 e->x, e->y, e->z);
         removeInimigo(i);
         atualizaMira();                     /* o índice mirado mudou */
     }
@@ -5384,6 +5415,8 @@ void desenhaInimigo(const Inimigo *e)
     float quadril = COMPRIMENTO_MEMBRO;
     float ombro   = 2.0f * COMPRIMENTO_MEMBRO;
     float angulo  = BALANCO_MAXIMO * e->amplitude * sinf(e->fase);
+
+    if (e->tipo == INIMIGO_ESQUELETO) { desenhaEsqueleto(e); return; }
 
     glPushMatrix();
     glTranslatef(e->x, e->y, e->z);
@@ -5473,12 +5506,6 @@ void danoDeQueda(float impacto)
     danoJogador(dano, CAUSA_QUEDA);
 }
 
-/* Renascer ou voltar ao menu: tudo recomeça, menos o mundo editado */
-void recomecaPartida(void)
-{
-    reapareceJogador();
-    clarao = 0.0f;
-}
 
 /* ------------------------------------------------------------------ */
 /* Ferramentas                                                        */
@@ -5604,12 +5631,235 @@ static void desenhaFerramenta(void)
     glEnable(GL_TEXTURE_2D);
 }
 
+/* ------------------------------------------------------------------ */
+/* Flechas                                                            */
+/* Vetor fixo, como os itens: cada uma tem posição e velocidade, e a  */
+/* gravidade curva o voo. O deslocamento do quadro é dividido em      */
+/* passos curtos, para ela não pular um bloco ou o jogador. Num bloco, */
+/* fica cravada por alguns segundos.                                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    float x, y, z, vx, vy, vz;      /* x, y, z: a ponta */
+    float presa;                    /* s até sumir; 0 voando */
+} Flecha;
+
+static Flecha flechas[MAX_FLECHAS];
+static int numFlechas = 0;
+
+/* O tempo de voo na horizontal é d / v; a velocidade vertical é a que
+   leva à altura do peito do jogador nesse tempo, com a gravidade:
+   dy = vy t - g t^2 / 2. O sorteio faz o esqueleto errar às vezes. */
+static void atiraFlecha(const Inimigo *e)
+{
+    float ry = e->yaw * PI / 180.0f;
+    Flecha *f;
+    float dx, dy, dz, t;
+
+    if (numFlechas >= MAX_FLECHAS) return;
+    f = &flechas[numFlechas++];
+    f->x = e->x + 0.8f * sinf(ry);
+    f->y = e->y + 1.35f;
+    f->z = e->z - 0.8f * cosf(ry);
+    dx = jogadorX - f->x;
+    dy = jogadorY + 1.1f - f->y;
+    dz = jogadorZ - f->z;
+    t = fmaxf(0.05f, sqrtf(dx * dx + dz * dz) / VELOCIDADE_FLECHA);
+    f->vx = dx / t + (rand() % 101 - 50) / 50.0f;       /* até 1 bloco/s */
+    f->vy = dy / t + 0.5f * GRAVIDADE_FLECHA * t;
+    f->vz = dz / t + (rand() % 101 - 50) / 50.0f;
+    f->presa = 0.0f;
+    s11_efeito("sons/arco.wav");
+}
+
+/* 1 se a flecha deve sair do vetor */
+static int moveFlecha(Flecha *f, float dt)
+{
+    float velocidade = sqrtf(f->vx * f->vx + f->vy * f->vy + f->vz * f->vz);
+    int passos = (int)ceilf(velocidade * dt / 0.2f), i;
+
+    if (f->presa > 0.0f) return (f->presa -= dt) <= 0.0f;
+
+    f->vy -= GRAVIDADE_FLECHA * dt;
+    for (i = 0; i < passos; i++) {
+        f->x += f->vx * dt / passos;
+        f->y += f->vy * dt / passos;
+        f->z += f->vz * dt / passos;
+
+        if (fabsf(f->x - jogadorX) < LARGURA_JOGADOR / 2.0f &&
+            fabsf(f->z - jogadorZ) < LARGURA_JOGADOR / 2.0f &&
+            f->y > jogadorY && f->y < jogadorY + ALTURA_JOGADOR) {
+            s11_efeito("sons/flecha.wav");
+            if (invulnerabilidade <= 0.0f) {
+                invulnerabilidade = INVULNERAVEL_TEMPO;
+                danoJogador(DANO_FLECHA, CAUSA_FLECHA);
+            }
+            return 1;
+        }
+        if (blocoSolido((int)floorf(f->x), (int)floorf(f->y), (int)floorf(f->z))) {
+            s11_efeito("sons/flecha.wav");
+            f->presa = TEMPO_FLECHA_PRESA;
+            return 0;
+        }
+    }
+    s11_rastro(f->x, f->y, f->z);
+    return 0;
+}
+
+static void atualizaFlechas(float dt)
+{
+    int i = 0;
+
+    while (i < numFlechas)
+        if (moveFlecha(&flechas[i], dt)) flechas[i] = flechas[--numFlechas];
+        else i++;
+}
+
+/* Uma barra de seção quadrada do ponto a ao ponto b: gira o eixo z até a
+   direção de b - a. Serve às flechas, ao arco e aos braços dobrados. */
+static void barra(int tipo, float ax, float ay, float az,
+                  float bx, float by, float bz, float lado)
+{
+    float dx = bx - ax, dy = by - ay, dz = bz - az;
+    float comprimento = sqrtf(dx * dx + dy * dy + dz * dz);
+
+    if (comprimento < 0.001f) return;
+    glPushMatrix();
+    glTranslatef(ax, ay, az);
+    glRotatef(atan2f(dx, dz) * 180.0f / PI, 0.0f, 1.0f, 0.0f);
+    glRotatef(-asinf(dy / comprimento) * 180.0f / PI, 1.0f, 0.0f, 0.0f);
+    caixa(tipo, -lado / 2.0f, -lado / 2.0f, 0.0f, lado, lado, comprimento);
+    glPopMatrix();
+}
+
+/* flecha com a ponta em (x, y, z), apontada por (dx, dy, dz), unitário */
+static void desenhaFlecha(float x, float y, float z, float dx, float dy, float dz)
+{
+    barra(FLECHA_HASTE, x - 0.70f * dx, y - 0.70f * dy, z - 0.70f * dz, x, y, z, 0.035f);
+    barra(FLECHA_PENA,  x - 0.72f * dx, y - 0.72f * dy, z - 0.72f * dz,
+          x - 0.55f * dx, y - 0.55f * dy, z - 0.55f * dz, 0.08f);
+    barra(ESQUELETO_SOMBRA, x - 0.08f * dx, y - 0.08f * dy, z - 0.08f * dz,
+          x + 0.02f * dx, y + 0.02f * dy, z + 0.02f * dz, 0.06f);
+}
+
+void desenhaFlechas(void)
+{
+    int i;
+
+    for (i = 0; i < numFlechas; i++) {
+        const Flecha *f = &flechas[i];
+        float v = sqrtf(f->vx * f->vx + f->vy * f->vy + f->vz * f->vz);
+        desenhaFlecha(f->x, f->y, f->z, f->vx / v, f->vy / v, f->vz / v);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Esqueleto                                                          */
+/* Mantém-se entre DISTANCIA_MIN_ARCO e DISTANCIA_MAX_ARCO do jogador. */
+/* Enquanto o vê, puxa a corda (puxada vai de 0 a 1) e atira.         */
+/* ------------------------------------------------------------------ */
+
+/* 1 se nenhum bloco sólido separa o arco do peito do jogador */
+static int enxergaJogador(const Inimigo *e, float distancia)
+{
+    int passos = (int)(distancia / 0.25f) + 1, i;
+
+    for (i = 1; i < passos; i++) {
+        float t = (float)i / passos;
+        if (blocoSolido((int)floorf(e->x + (jogadorX - e->x) * t),
+                        (int)floorf(e->y + 1.35f + (jogadorY - 0.25f - e->y) * t),
+                        (int)floorf(e->z + (jogadorZ - e->z) * t)))
+            return 0;
+    }
+    return 1;
+}
+
+/* devolve o sentido do movimento (ver atualizaInimigo) */
+static float comportaEsqueleto(Inimigo *e, float distancia, float dt)
+{
+    if (e->recarga > 0.0f) e->recarga -= dt;
+
+    if (distancia > ALCANCE_ARCO || !enxergaJogador(e, distancia)) {
+        e->puxada = 0.0f;
+        return 1.0f;                        /* procura uma posição melhor */
+    }
+    if (e->recarga <= 0.0f) {
+        e->puxada += dt / TEMPO_PUXAR;
+        if (e->puxada >= 1.0f) {
+            atiraFlecha(e);
+            e->puxada = 0.0f;
+            e->recarga = INTERVALO_TIRO;
+        }
+    }
+    if (distancia > DISTANCIA_MAX_ARCO) return 1.0f;
+    if (distancia < DISTANCIA_MIN_ARCO) return -1.0f;
+    return 0.0f;
+}
+
+/* Mesma hierarquia do zumbi, com ossos finos. O braço esquerdo segura o
+   arco à frente; o direito leva a corda para trás conforme a puxada. */
+static void desenhaEsqueleto(const Inimigo *e)
+{
+    int osso   = e->ferido > 0.0f ? ZUMBI_DANO : ESQUELETO_OSSO;
+    int sombra = e->ferido > 0.0f ? ZUMBI_DANO : ESQUELETO_SOMBRA;
+    float quadril = COMPRIMENTO_MEMBRO;
+    float ombro   = 2.0f * COMPRIMENTO_MEMBRO;
+    float angulo  = BALANCO_MAXIMO * e->amplitude * sinf(e->fase);
+    float maoY = ombro - 0.05f, arcoZ = -0.72f;
+    float cordaZ = arcoZ + 0.12f + 0.38f * e->puxada;   /* onde a mão segura a corda */
+    int i;
+
+    glPushMatrix();
+    glTranslatef(e->x, e->y, e->z);
+    glRotatef(-e->yaw, 0.0f, 1.0f, 0.0f);   /* frente do inimigo = -z local */
+
+    membro(-0.1f, quadril,  angulo, 0.09f, osso, osso, 0.1f);
+    membro( 0.1f, quadril, -angulo, 0.09f, osso, osso, 0.1f);
+
+    /* bacia, coluna e costelas */
+    caixa(osso,   -0.16f, quadril, -0.07f, 0.32f, 0.10f, 0.14f);
+    caixa(sombra, -0.05f, quadril + 0.1f, -0.04f, 0.10f, 0.60f, 0.08f);
+    for (i = 0; i < 4; i++)
+        caixa(osso, -0.19f, quadril + 0.20f + 0.13f * i, -0.09f, 0.38f, 0.07f, 0.18f);
+
+    /* cabeça: olhos e boca escuros */
+    caixa(osso, -0.2f, ombro, -0.2f, 0.4f, 0.4f, 0.4f);
+    caixa(ESQUELETO_SOMBRA, -0.14f, ombro + 0.18f, -0.205f, 0.1f, 0.08f, 0.01f);
+    caixa(ESQUELETO_SOMBRA,  0.04f, ombro + 0.18f, -0.205f, 0.1f, 0.08f, 0.01f);
+    caixa(ESQUELETO_SOMBRA, -0.10f, ombro + 0.07f, -0.205f, 0.2f, 0.04f, 0.01f);
+
+    /* braços: o esquerdo esticado até o arco, o direito dobrado no cotovelo */
+    barra(osso, -0.24f, maoY, 0.0f, -0.08f, maoY, arcoZ, 0.09f);
+    barra(osso,  0.24f, maoY, 0.0f,  0.34f, maoY - 0.08f, cordaZ + 0.30f, 0.09f);
+    barra(osso,  0.34f, maoY - 0.08f, cordaZ + 0.30f, -0.04f, maoY, cordaZ, 0.08f);
+
+    /* arco em três trechos e corda em dois, das pontas até a mão direita */
+    barra(ARCO, -0.08f, maoY - 0.22f, arcoZ, -0.08f, maoY + 0.22f, arcoZ, 0.06f);
+    barra(ARCO, -0.08f, maoY + 0.20f, arcoZ, -0.08f, maoY + 0.50f, arcoZ + 0.12f, 0.05f);
+    barra(ARCO, -0.08f, maoY - 0.20f, arcoZ, -0.08f, maoY - 0.50f, arcoZ + 0.12f, 0.05f);
+    barra(FLECHA_PENA, -0.08f, maoY + 0.50f, arcoZ + 0.12f, -0.08f, maoY, cordaZ, 0.015f);
+    barra(FLECHA_PENA, -0.08f, maoY - 0.50f, arcoZ + 0.12f, -0.08f, maoY, cordaZ, 0.015f);
+    if (e->puxada > 0.0f)
+        desenhaFlecha(-0.08f, maoY, cordaZ - 0.70f, 0.0f, 0.0f, -1.0f);
+
+    glPopMatrix();
+}
+
+/* Renascer ou voltar ao menu: tudo recomeça, menos o mundo editado */
+void recomecaPartida(void)
+{
+    reapareceJogador();
+    numFlechas = 0;
+    clarao = 0.0f;
+}
+
 /* a cada quadro de jogo, com o tempo de quadro */
 void atualizaCombate(float dt)
 {
     if (clarao > 0.0f) clarao -= dt;
     golpe = fmaxf(0.0f, golpe - dt);
     atualizaQuebra(dt);
+    atualizaFlechas(dt);
 }
 
 /* Em primeira pessoa, por cima da cena: braço e ferramenta presos à
@@ -5886,7 +6136,8 @@ static void emitir(int tipo, float x, float y, float z, int n, float r, float g,
             case S11_LAVA:     q->total = q->vida = s11entre(.5f, 1.1f); q->vx *= .25f; q->vz *= .25f;
                                q->vy = s11entre(1.6f, 3.2f); q->tamanho = s11entre(.03f, .06f); break;
             case S11_EXPLOSAO: q->tamanho = s11entre(.2f, .4f); break;
-            case S11_RASTRO:   q->vx = q->vy = q->vz = 0; q->tamanho = .03f; q->alpha = .6f; break;
+            case S11_RASTRO:   q->x = x; q->y = y; q->z = z; q->vx = q->vy = q->vz = 0;
+                               q->total = q->vida = .35f; q->tamanho = .03f; break;
         }
     }
 }
@@ -6218,6 +6469,11 @@ void s11_deserto_fim(void)
 /* --- combate e objetivo --- */
 
 void s11_efeito(const char *arquivo) { tocar(arquivo); }
+
+void s11_rastro(float x, float y, float z)
+{
+    emitir(S11_RASTRO, x, y, z, 1, .92f, .92f, .92f);
+}
 
 
 /* ================================================================== */
@@ -7509,6 +7765,7 @@ void desenha(void)
         desenhaItens();
         for (int i = 0; i < numInimigos; i++)
             desenhaInimigo(&inimigos[i]);
+        desenhaFlechas();
         if (modoCamera == TERCEIRA_PESSOA)
             desenhaJogador();
         s11_draw_opacas();                  /* fragmentos, antes da transparência */
