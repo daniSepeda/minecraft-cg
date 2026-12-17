@@ -117,6 +117,7 @@ Rode o jogo **de dentro da pasta do projeto**: ele lê da pasta atual o `atlas.p
 | N / T | Pular para a noite ou o dia / ciclo rápido |
 | O | Sol / lâmpada pontual |
 | X | Atlas / texturas procedurais |
+| B | Liga / desliga o vento nas folhas e plantas |
 | I | Demonstração de iluminação (nela, 1 a 3 escolhem as componentes da luz, F / G o sombreamento e E a emissão) |
 | K / H | Ir 4 pedaços à frente / voltar ao início |
 | ESC | Pausa, ou voltar das instruções |
@@ -146,6 +147,8 @@ Cada defeito mostrado em aula é uma macro de compilação; sem nenhuma, o jogo 
 | `DEMO_PCG_LOCAL` | Ruído com a posição dentro do pedaço: o mesmo pedaço repetido |
 | `DEMO_PCG_TRUNCA` | Divisão que trunca rumo a zero: faixa duplicada perto da origem |
 
-## Sons
+## Sons e imagens
 
 Os 72 sons em `sons/` (WAV mono, 44,1 kHz) vieram do PR da semana 11. A maior parte foi sintetizada pelo grupo. Oito foram adaptados de terceiros e continuam com os direitos dos seus titulares: fogo, quebrar madeira, colocar bloco, pular, atingir e coletar, a partir de vídeos do YouTube; o dano ("Steve OOF", do Minecraft) e a morte ("Mario falling"), a partir de arquivos fornecidos pelo grupo.
+
+A imagem de fundo do menu principal (`assets/ui/ui_fundo_menu.ppm`) é uma captura de tela desfocada de uma paisagem do Minecraft, fornecida pelo grupo, e continua com os direitos dos seus titulares. Ela foi convertida do WebP para PPM sem comentários no cabeçalho.

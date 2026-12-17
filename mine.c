@@ -154,8 +154,13 @@
 typedef int ma_result;
 typedef struct { int sem_audio; } ma_engine;
 typedef struct { int sem_audio; } ma_sound;
+typedef struct { int sem_audio; } ma_sound_group;
+static ma_result ma_sound_group_init(ma_engine *m, unsigned f, ma_sound_group *p, ma_sound_group *g) { (void)m; (void)f; (void)p; (void)g; return -1; }
+static void ma_sound_group_set_volume(ma_sound_group *g, float v) { (void)g; (void)v; }
+static void ma_sound_group_uninit(ma_sound_group *g) { (void)g; }
 static ma_result ma_engine_init(void *o, ma_engine *m) { (void)o; (void)m; return -1; }
 static void ma_engine_uninit(ma_engine *m) { (void)m; }
+static ma_result ma_engine_set_volume(ma_engine *m, float v) { (void)m; (void)v; return -1; }
 static ma_result ma_engine_play_sound(ma_engine *m, const char *f, void *x) { (void)m; (void)f; (void)x; return -1; }
 static ma_result ma_sound_init_from_file(ma_engine *m, const char *f, unsigned a, void *b, void *c, ma_sound *s) { (void)m; (void)f; (void)a; (void)b; (void)c; (void)s; return -1; }
 static void ma_sound_set_looping(ma_sound *m, int b) { (void)m; (void)b; }
@@ -175,6 +180,25 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #endif
 
 #define PI 3.14159265f
+/* ------------------------------------------------------------------ */
+/* Volumes dos sons, todos de 0 a 1.                                  */
+/* VOLUME_GERAL é o volume do jogo inteiro: multiplica TODOS os sons  */
+/* (é o volume do motor da miniaudio). Os outros dizem o volume de    */
+/* cada som em relação ao mais alto (a lava, 1). O que se ouve é      */
+/* VOLUME_x * VOLUME_GERAL; assim, mudar VOLUME_GERAL sobe ou desce   */
+/* tudo na mesma proporção, sem mudar o equilíbrio entre os sons, e   */
+/* nenhum som passa de 1 (não distorce).                              */
+/* ------------------------------------------------------------------ */
+#define VOLUME_GERAL       0.50f  /* o jogo inteiro */
+#define VOLUME_LAVA        1.00f  /* lava mais próxima (posicional) */
+#define VOLUME_VENTO       0.45f  /* vento, dentro do deserto */
+#define VOLUME_VENTO_NOITE 0.15f  /* a mais no vento, à noite */
+#define VOLUME_EFEITOS     0.30f  /* quebrar, colocar, coletar, golpe, dano */
+#define VOLUME_FOGUEIRA    0.35f  /* fogueira do início (posicional) */
+#define VOLUME_AGUA        0.35f  /* água mais próxima (posicional) */
+#define VOLUME_PASSOS      0.25f  /* passos, pulos e respingos ao andar */
+#define VOLUME_DIA         0.20f  /* ambiente de dia */
+#define VOLUME_NOITE       0.20f  /* ambiente de noite */
 #define INFINITO 1e30f          /* "nunca": distância de um eixo paralelo ao raio */
 
 /* Modos didáticos opcionais para a demonstração da Semana 10.
@@ -248,7 +272,28 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define ZUMBI_CALCA  21
 #define ZUMBI_DANO   22 /* o inimigo todo fica vermelho ao ser atingido */
 #define MACA         23 /* item: maçã, só aparece solta no chão          */
-#define NUM_TIPOS    24 /* tamanho dos vetores indexados pelo tipo */
+/* blocos do deserto, da construção e da luz */
+#define ARENITO      24
+#define CACTO        25
+#define TABUAS       26
+#define TIJOLO       27
+#define ARGILA       28 /* argila cozida, de cor terrosa */
+#define LANTERNA     29 /* emite luz; modelo próprio, menor que o cubo */
+#define LAVA         30 /* emite luz e fere quem entra */
+/* plantas em planos cruzados, cada uma com a sua célula no atlas */
+#define CAPIM        31
+#define FLOR_AMARELA 32
+#define ARBUSTO_SECO 33
+/* cores dos inimigos novos e da flecha, como as ZUMBI_ */
+#define ESQUELETO_OSSO   34
+#define ESQUELETO_SOMBRA 35 /* olhos, juntas e costelas */
+#define ARCO             36
+#define CREEPER_PELE     37
+#define CREEPER_ROSTO    38
+#define CREEPER_PAVIO    39 /* o creeper clareia enquanto o pavio queima */
+#define FLECHA_HASTE     40
+#define FLECHA_PENA      41
+#define NUM_TIPOS    42 /* tamanho dos vetores indexados pelo tipo */
 
 /* Em que passada de desenho cada tipo entra (ver desenhaOpacos):
    opacos primeiro, depois o recorte (folhas, com vazados) e por último
@@ -299,12 +344,41 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
                                  no topo em vez de grama */
 #define ALTURA_NUVEM    28    /* altura (y) das nuvens, acima da neve */
 #define PROB_ARVORE     0.015f
-#define PROB_FLOR       0.04f
+#define PROB_FLOR       0.01f   /* a muda de folhas (PLANTA) */
+#define PROB_CAPIM      0.06f
+#define PROB_FLOR_AMARELA 0.015f
+#define PROB_ARBUSTO    0.015f  /* arbusto seco, no deserto */
 #define RAIO_CLAREIRA   7     /* sem árvores nem flores perto do início */
 
 /* canais do espalhamento: usos independentes do mesmo hash */
 #define CANAL_TERRENO   0u
 #define CANAL_VEGETACAO 1u
+#define CANAL_BIOMA     2u    /* campo ou deserto */
+#define CANAL_RUINA     3u    /* onde fica a ruína de cada região */
+#define CANAL_PAREDE    4u    /* altura e material de cada pedaço de parede */
+#define CANAL_CACTO     5u    /* altura de cada cacto */
+#define CANAL_LAGO      6u    /* onde fica o lago de lava de cada região */
+
+/* ------------------------------------------------------------------ */
+/* Biomas. Um segundo ruído, bem mais esticado que o do relevo, diz   */
+/* em que bioma cada coluna está. Efeito ao aumentar cada um:         */
+/*                                                                    */
+/*   FREQUENCIA_BIOMA  desertos menores e mais frequentes             */
+/*   LIMIAR_DESERTO    menos deserto (só os valores mais altos)       */
+/* ------------------------------------------------------------------ */
+
+#define BIOMA_CAMPO       0
+#define BIOMA_DESERTO     1
+#define FREQUENCIA_BIOMA  0.008f  /* uma célula do ruído: ~125 blocos */
+#define LIMIAR_DESERTO    0.60f   /* cerca de 1/3 do mundo é deserto */
+#define DESLOCA_BIOMA_X   60      /* na semente 35, o deserto começa a ~18
+                                     blocos a oeste do início */
+#define PROB_CACTO        0.012f
+#define LADO_REGIAO_RUINA 64      /* no máximo uma ruína por região de 64 x 64 */
+#define PROB_RUINA        0.45f   /* chance de a região ter a ruína */
+#define RAIO_RUINA        2       /* ruína de 5 x 5 (cabe em MARGEM_COPA) */
+#define LADO_REGIAO_LAGO  56      /* no máximo um lago de lava por região */
+#define PROB_LAGO         0.50f   /* chance de a região ter o lago */
 
 /* ------------------------------------------------------------------ */
 /* Atlas de texturas                                                  */
@@ -315,7 +389,7 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 /* ------------------------------------------------------------------ */
 
 #define ARQUIVO_ATLAS    "atlas.ppm"
-#define CELULAS_POR_LADO 4      /* N: o atlas tem N x N células */
+#define CELULAS_POR_LADO 8      /* N: o atlas tem N x N células */
 #define TAMANHO_CELULA   16     /* pixels de lado de cada célula */
 
 #define CEL_GRAMA_TOPO  0
@@ -329,6 +403,18 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define CEL_AGUA        8
 #define CEL_AREIA       9
 #define CEL_NEVE        10
+#define CEL_ARENITO_TOPO 11
+#define CEL_ARENITO_LADO 12
+#define CEL_CACTO_TOPO  13
+#define CEL_CACTO_LADO  14
+#define CEL_TABUAS      15
+#define CEL_TIJOLO      16
+#define CEL_ARGILA      17
+#define CEL_LANTERNA    18
+#define CEL_LAVA        19
+#define CEL_CAPIM       20
+#define CEL_FLOR_AMARELA 21
+#define CEL_ARBUSTO_SECO 22     /* da 23 à 63: livres */
 #define SEM_TEXTURA     (-1)    /* nuvem e personagem: cor sólida */
 /* As 6 faces de um bloco, uma por bit, para dizer quais desenhar:
    FACE_TOPO | FACE_BASE são só o topo e a base */
@@ -441,6 +527,13 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define DISTANCIA_SPAWN    6.0f     /* surgem a pelo menos isto do jogador */
 #define DESAPARECEM_DE_DIA 1        /* 1: somem ao amanhecer, sem deixar item */
 
+/* causas de dano do jogador (danoJogador), para a tela de morte */
+#define CAUSA_INIMIGO  0
+#define CAUSA_QUEDA    1
+#define CAUSA_FLECHA   2
+#define CAUSA_EXPLOSAO 3
+#define CAUSA_LAVA     4
+
 
 
 /* ================================================================== */
@@ -541,11 +634,28 @@ extern int modoDemonstracao, modoComponentesLuz, modoSombreamento;
 extern float anguloDemonstracao;
 
 /* Recursos acrescentados: texturas procedurais e shaders de agua/fogo. */
-static GLuint texturasBlocos[18] = {0};
+static GLuint texturasBlocos[NUM_TIPOS] = {0};
 static int usaTexturasProcedurais = 0;  /* tecla X; 0: atlas */
 extern float brilhoDoCeu;
-static GLuint programaAgua = 0, programaFogo = 0;
-static GLint tempoAguaLoc = -1, tempoFogoLoc = -1, luzAguaLoc = -1;
+static GLuint programaAgua = 0, programaFogo = 0, programaLava = 0;
+static GLint tempoAguaLoc = -1, tempoFogoLoc = -1, luzAguaLoc = -1, tempoLavaLoc = -1;
+/* Vento nas folhas e plantas (tecla B): um shader de vértice que balança
+   os vértices conforme o peso gravado na coordenada de textura 1 de
+   cada vértice (0: parado; ver PESO_VENTO_FOLHA e desenhaPlanta) */
+static GLuint programaVento = 0;
+static GLint ventoTempoLoc = -1, ventoMundoLoc = -1, ventoLigadaLoc = -1,
+             ventoIluminacaoLoc = -1, ventoNeblinaLoc = -1, ventoAtlasLoc = -1;
+static int ventoNasPlantas = 1;         /* tecla B */
+/* Efeito de tela com o olho dentro da água ou da lava (posProcessamento):
+   a imagem da cena é copiada para texturaTela e redesenhada, ondulada e
+   tingida, pelo programaTela */
+static GLuint programaTela = 0, texturaTela = 0;
+static int larguraTexturaTela = 0, alturaTexturaTela = 0;
+static GLint telaTempoLoc = -1, telaTamanhoLoc = -1, telaCorLoc = -1,
+             telaMisturaLoc = -1, telaOndaLoc = -1, telaImagemLoc = -1;
+#define PESO_VENTO_FOLHA 0.4f           /* as folhas balançam menos que as plantas */
+static void ligaVento(void);
+static void desligaVento(void);
 static int shadersDisponiveis = 0;
 static int emissaoDemo = 0;
 static int texturaDoBloco(int tipo);
@@ -584,9 +694,12 @@ void desenhaBillboard(float meiaLargura, float base, float topo,
 static float suave(float t);        /* 3t^2 - 2t^3, definida em CÂMERA */
 float espalha(int x, int z, unsigned int canal);
 float ruidoValor(float x, float z);
+float ruidoValorCanal(float x, float z, unsigned int canal);
 float ruidoOitavas(float x, float z);
 int   alturaDoTerreno(int x, int z);
+int   biomaEm(int x, int z);        /* BIOMA_CAMPO ou BIOMA_DESERTO */
 int   vegetacaoEm(int x, int z);
+void  ruinaEm(int x, int z);        /* ruína centrada em (x, z) */
 
 /* pedaços e acesso à matriz, sempre em coordenadas de MUNDO */
 int  pedacoDe(int c);               /* índice do pedaço da coluna c */
@@ -758,7 +871,10 @@ typedef enum {
     ESTADO_MENU_PRINCIPAL,
     ESTADO_JOGANDO,
     ESTADO_PAUSADO,
-    ESTADO_INSTRUCOES
+    ESTADO_INSTRUCOES,
+    ESTADO_MORTO,                   /* tela "Você morreu" */
+    ESTADO_VITORIA,                 /* desafio cumprido */
+    ESTADO_DERROTA                  /* prazo esgotado */
 } EstadoJogo;
 
 extern EstadoJogo estadoJogo;
@@ -774,6 +890,43 @@ void movimentoInterface(int x, int y);
 static int numeroBotoesTela(void);
 static void acionaBotaoTela(int indice);
 static int pontoNoBotao(int x, int y, int indice);
+
+/*
+ * Deserto, lava e luz: blocos que emitem luz, o bioma, as plantas, a
+ * lava e os efeitos de shader. Definidos na seção DESERTO, LAVA E LUZ
+ * (e o fundo do menu em TEXTURAS E TRANSPARÊNCIA).
+ */
+void atualizaAmbiente(float dt);    /* a cada quadro de jogo, em atualiza() */
+void desenhaAmbiente(void);         /* depois do céu, antes dos opacos */
+void posProcessamento(void);        /* depois da cena 3D, antes da mão e da interface */
+void alternaVento(void);            /* tecla B */
+void desenhaFundoMenuPrincipal(void);   /* atrás do escurecimento do menu principal */
+void desenhaLanterna(float x, float y, float z);    /* modelo da lanterna */
+int  emiteLuz(int tipo);            /* 1: lanterna e lava */
+int  ehPlanta(int tipo);            /* 1: planta em planos cruzados */
+int  celulaDaPlanta(int tipo);      /* célula do atlas de cada planta */
+extern int fontesDeLuzSujas;        /* 1: refazer a lista das fontes de luz */
+void s11_brasa(float x, float y, float z);  /* brasa que sobe da lanterna */
+void s11_vento(float alvo, float dt);        /* volume do vento do deserto */
+void s11_lava_som(float x, float y, float z);   /* fonte do borbulhar; NAN: longe */
+void s11_lava(float x, float y, float z);   /* faísca ou bolha da lava */
+void s11_deserto_pausa(void);               /* silencia vento e lava fora do jogo */
+void s11_deserto_fim(void);                 /* libera os sons do vento e da lava */
+extern float fatorMovimento;        /* 1 normal; menor dentro da lava */
+extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
+
+/*
+ * Combate e objetivo: dano, morte, ferramentas, inimigos novos e o
+ * desafio. Definidos na seção COMBATE E OBJETIVO.
+ */
+void danoJogador(int quantidade, int causa);    /* causa: CAUSA_ */
+void atualizaCombate(float dt);     /* a cada quadro de jogo, em atualiza() */
+void desenhaMao(void);              /* ferramenta na mão, em primeira pessoa */
+void desenhaHudCombate(void);       /* por cima do jogo, em desenhaInterface() */
+void desenhaTelaFinal(void);        /* telas de morte, vitória e derrota */
+void tecladoTelaFinal(unsigned char tecla); /* teclas nessas telas */
+void alternaFerramenta(void);       /* tecla C */
+int  relogioLivre(void);            /* 0: N e T desligadas */
 
 /*
  * Mira no centro da tela e informações provisórias no título da janela
@@ -809,7 +962,7 @@ const char *nomeDoTipo(int tipo);
 /* de cor, R, G, B de cada pixel, linha por linha, de cima para baixo:*/
 /*                                                                    */
 /*   P6                                                               */
-/*   64 64          largura e altura                                  */
+/*   128 128        largura e altura                                  */
 /*   255            valor máximo de cada componente                   */
 /*   RGB RGB RGB ...                                                  */
 /*                                                                    */
@@ -825,7 +978,7 @@ unsigned char *lerPPM(const char *nome, int *l, int *a)
 
     if (f == NULL) return NULL;
     /* o teto nas medidas impede que a conta do malloc estoure com um
-       cabeçalho absurdo; o atlas tem 64 x 64 */
+       cabeçalho absurdo; o atlas tem 128 x 128 */
     if (fscanf(f, "P6 %d %d %d", l, a, &max) != 3 || max != 255 ||
         *l <= 0 || *a <= 0 || *l > 4096 || *a > 4096) {
         fclose(f);
@@ -905,6 +1058,7 @@ typedef struct {
 TexturaUI texturaLogo;
 TexturaUI texturaSubtitulo;
 TexturaUI texturaVersao;
+TexturaUI texturaFundoMenu;
 
 void carregaAtlas(void)
 {
@@ -989,6 +1143,50 @@ void carregaTexturasUI(void)
     texturaLogo = carregaUmaTexturaUI("assets/ui/ui_logo.ppm");
     texturaSubtitulo = carregaUmaTexturaUI("assets/ui/ui_subtitulo.ppm");
     texturaVersao = carregaUmaTexturaUI("assets/ui/ui_versao.ppm");
+    /* o fundo é uma foto ampliada na tela inteira: filtro linear, para
+       não ficar serrilhado como os textos em pixel */
+    texturaFundoMenu = carregaUmaTexturaUI("assets/ui/ui_fundo_menu.ppm");
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+}
+
+/* Fundo do menu principal, desenhado por desenhaInterface() antes do
+   escurecimento, só no menu principal: a imagem de ui_fundo_menu.ppm
+   cobrindo a tela inteira. Para não deformar, ela mantém a proporção e
+   é cortada no lado que sobra (como "cover" no CSS): com a janela mais
+   larga que a imagem, perde um pouco de cima e de baixo; mais estreita,
+   dos lados. O escurecimento por cima é leve, porque a imagem já é
+   desfocada e o logo e os botões continuam legíveis. */
+float escurecimentoMenuPrincipal = 0.25f;
+
+void desenhaFundoMenuPrincipal(void)
+{
+    float escala, usadoS, usadoT, s0, t0;
+
+    if (!texturaFundoMenu.id || larguraJanela <= 0 || alturaJanela <= 0) return;
+
+    /* a escala que cobre a janela é a maior das duas */
+    escala = (float)larguraJanela / texturaFundoMenu.largura;
+    if ((float)alturaJanela / texturaFundoMenu.altura > escala)
+        escala = (float)alturaJanela / texturaFundoMenu.altura;
+
+    /* que fração da imagem cabe na janela, centrada */
+    usadoS = larguraJanela / (texturaFundoMenu.largura * escala);
+    usadoT = alturaJanela  / (texturaFundoMenu.altura  * escala);
+    s0 = (1.0f - usadoS) / 2.0f;
+    t0 = (1.0f - usadoT) / 2.0f;
+
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, texturaFundoMenu.id);
+    glDisable(GL_BLEND);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glBegin(GL_QUADS);                      /* t invertido: o PPM vem de cima */
+    glTexCoord2f(s0,          t0 + usadoT); glVertex2f(0.0f, 0.0f);
+    glTexCoord2f(s0 + usadoS, t0 + usadoT); glVertex2f((float)larguraJanela, 0.0f);
+    glTexCoord2f(s0 + usadoS, t0);          glVertex2f((float)larguraJanela, (float)alturaJanela);
+    glTexCoord2f(s0,          t0);          glVertex2f(0.0f, (float)alturaJanela);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1000,6 +1198,8 @@ void carregaTexturasUI(void)
 /*   bloco    topo         laterais        base                       */
 /*   GRAMA    grama topo   grama lateral   terra                      */
 /*   TRONCO   anéis        casca           anéis                      */
+/*   ARENITO  arenito topo arenito lateral arenito topo               */
+/*   CACTO    cacto topo   cacto lateral   cacto topo                 */
 /*                                                                    */
 /* face é um dos bits FACE_ (ver desenhaBloco). Nuvem e personagem    */
 /* não têm célula: devolvem SEM_TEXTURA e ficam com cor sólida.       */
@@ -1022,6 +1222,17 @@ int celulaDaFace(int tipo, int face)
         case VIDRO: return CEL_VIDRO;
         case AREIA: return CEL_AREIA;
         case NEVE:  return CEL_NEVE;
+        case ARENITO:
+            if (face == FACE_TOPO || face == FACE_BASE) return CEL_ARENITO_TOPO;
+            return CEL_ARENITO_LADO;
+        case CACTO:
+            if (face == FACE_TOPO || face == FACE_BASE) return CEL_CACTO_TOPO;
+            return CEL_CACTO_LADO;
+        case TABUAS:   return CEL_TABUAS;
+        case TIJOLO:   return CEL_TIJOLO;
+        case ARGILA:   return CEL_ARGILA;
+        case LANTERNA: return CEL_LANTERNA;
+        case LAVA:     return CEL_LAVA;
         default:    return SEM_TEXTURA;
     }
 }
@@ -1034,8 +1245,8 @@ int celulaDaFace(int tipo, int face)
 /*                                                                    */
 /*   s0 = coluna / N      t0 = linha / N      lado = 1 / N            */
 /*                                                                    */
-/* Exemplo, folha (i = 6, N = 4): coluna 2, linha 1, s de 0,50 a      */
-/* 0,75 e t de 0,25 a 0,50.                                           */
+/* Exemplo, tijolo (i = 16, N = 8): coluna 0, linha 2, s de 0 a       */
+/* 0,125 e t de 0,25 a 0,375.                                         */
 /* ------------------------------------------------------------------ */
 
 void coordenadasDaCelula(int celula, float *s0, float *t0, float *lado)
@@ -1056,7 +1267,9 @@ void coordenadasDaCelula(int celula, float *s0, float *t0, float *lado)
 
 int passadaDoBloco(int tipo)
 {
-    if (tipo == FOLHA || tipo == PLANTA)
+    /* a lanterna é menor que o cubo e tem a alça vazada: o que fica
+       atrás dela precisa aparecer, como nas folhas */
+    if (tipo == FOLHA || ehPlanta(tipo) || tipo == LANTERNA)
         return PASSADA_RECORTE;
 
     if (tipo == VIDRO || tipo == AGUA)
@@ -1177,7 +1390,8 @@ void casinhaEm(int x, int z)
 /* (desenhaItens, na seção ITENS). O item pode usar uma célula do     */
 /* atlas ou uma representação provisória, desenhada com cor sólida.   */
 /*                                                                    */
-/* A função desenhaPlanta() utiliza a textura de uma folha para        */
+/* A função desenhaPlanta() utiliza a célula da planta (a muda usa a  */
+/* da folha; capim, flor amarela e arbusto seco têm a sua) para       */
 /* construir dois planos diagonais cruzados, formando um modelo       */
 /* tridimensional simples. O descarte de faces traseiras é desativado */
 /* temporariamente para que a planta seja visível de ambos os lados.  */
@@ -1229,12 +1443,34 @@ void desenhaItem(int celula)
     glEnable(GL_TEXTURE_2D);
 }
 
-void desenhaPlanta(int x, int y, int z)
+/* Plantas: tipos sem volume, desenhados em planos cruzados. Não são
+   sólidas (blocoSolido), não servem de apoio nem de topo da coluna, e
+   ficam na passada de recorte. */
+int ehPlanta(int tipo)
+{
+    return tipo == PLANTA || tipo == CAPIM || tipo == FLOR_AMARELA ||
+           tipo == ARBUSTO_SECO;
+}
+
+int celulaDaPlanta(int tipo)
+{
+    switch (tipo) {
+        case CAPIM:        return CEL_CAPIM;
+        case FLOR_AMARELA: return CEL_FLOR_AMARELA;
+        case ARBUSTO_SECO: return CEL_ARBUSTO_SECO;
+        default:           return CEL_FOLHA;   /* a muda */
+    }
+}
+
+void desenhaPlanta(int x, int y, int z, int celula)
 {
     float s0, t0, lado;
 
-    /* Obtém as coordenadas da textura da folha no atlas */
-    coordenadasDaCelula(CEL_FOLHA, &s0, &t0, &lado);
+    /* Obtém as coordenadas da célula da planta no atlas. O atlas é
+       ligado aqui porque, com as texturas procedurais (tecla X), a
+       textura ativa pode ser a do bloco desenhado antes */
+    coordenadasDaCelula(celula, &s0, &t0, &lado);
+    glBindTexture(GL_TEXTURE_2D, atlas);
 
     /* Desliga o descarte de faces traseiras.
        Assim, a planta aparece dos dois lados. */
@@ -1248,18 +1484,25 @@ void desenhaPlanta(int x, int y, int z)
     /* Cor branca para não alterar as cores originais da textura */
     glColor3f(1.0f, 1.0f, 1.0f);
 
+    /* Normal para cima, a mesma do topo do chão: sem ela, os planos
+       herdariam a normal do último bloco desenhado e, se ela apontasse
+       para longe do sol, a planta ficaria escura */
+    glNormal3f(0.0f, 1.0f, 0.0f);
+
     glPushMatrix();
     glTranslatef((float)x, (float)y, (float)z);
 
     /* Primeiro plano: diagonal de um canto ao outro */
     glBegin(GL_QUADS);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 0.0f);   /* base: presa ao chão */
         glTexCoord2f(s0,       t0 + lado);
         glVertex3f(0.15f, 0.0f, 0.15f);
 
         glTexCoord2f(s0 + lado, t0 + lado);
         glVertex3f(0.85f, 0.0f, 0.85f);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 1.0f);   /* topo: balança */
         glTexCoord2f(s0 + lado, t0);
         glVertex3f(0.85f, 0.9f, 0.85f);
 
@@ -1271,12 +1514,14 @@ void desenhaPlanta(int x, int y, int z)
     /* Segundo plano: diagonal cruzada com o primeiro */
     glBegin(GL_QUADS);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 0.0f);
         glTexCoord2f(s0,       t0 + lado);
         glVertex3f(0.15f, 0.0f, 0.85f);
 
         glTexCoord2f(s0 + lado, t0 + lado);
         glVertex3f(0.85f, 0.0f, 0.15f);
 
+        glMultiTexCoord1f(GL_TEXTURE1, 1.0f);
         glTexCoord2f(s0 + lado, t0);
         glVertex3f(0.85f, 0.9f, 0.15f);
 
@@ -1284,6 +1529,7 @@ void desenhaPlanta(int x, int y, int z)
         glVertex3f(0.15f, 0.9f, 0.85f);
 
     glEnd();
+    glMultiTexCoord1f(GL_TEXTURE1, 0.0f);       /* o resto não balança */
 
     glPopMatrix();
 
@@ -1344,13 +1590,40 @@ static void desenhaBlocosDoPedaco(Pedaco *p, int passada)
                 if (passadaDoBloco(tipo) != passada)
                     continue;
 
-                if (tipo == PLANTA)
-                    desenhaPlanta(x0 + lx, y, z0 + lz);
-                else
+                if (tipo == LAVA && programaLava)   /* lavaDoPedaco */
+                    continue;
+
+                if (ehPlanta(tipo))
+                    desenhaPlanta(x0 + lx, y, z0 + lz, celulaDaPlanta(tipo));
+                else {
+                    if (tipo == FOLHA)      /* peso do vento (ver ligaVento) */
+                        glMultiTexCoord1f(GL_TEXTURE1, PESO_VENTO_FOLHA);
                     blocoEm(tipo, x0 + lx, y, z0 + lz);
+                    glMultiTexCoord1f(GL_TEXTURE1, 0.0f);
+                }
             }
 }
 #endif
+
+/* Faces visíveis da lava do pedaço p. A lava é opaca para as faces
+   ocultas (esconde os vizinhos e as faces entre dois blocos de lava),
+   mas sai da lista opaca quando há shader: estas faces são desenhadas
+   à parte, com o programa da lava ligado (desenhaLava). */
+static void lavaDoPedaco(Pedaco *p)
+{
+    int lx, y, lz, faces;
+
+    glBegin(GL_QUADS);
+    for (lx = 0; lx < LADO_PEDACO; lx++)
+        for (y = 0; y < ALTURA_MUNDO; y++)
+            for (lz = 0; lz < LADO_PEDACO; lz++) {
+                int x = p->px * LADO_PEDACO + lx, z = p->pz * LADO_PEDACO + lz;
+                if (p->blocos[lx][y][lz] != LAVA) continue;
+                faces = facesVisiveis(x, y, z);
+                if (faces) facesDoBloco(LAVA, 1.0f, faces, (float)x, (float)y, (float)z);
+            }
+    glEnd();
+}
 
 /* Superfície da água do pedaço p (água sem água em cima), subdividida
    em 4 x 4 para as ondas do shader. Só a geometria: o programa GLSL é
@@ -1396,6 +1669,7 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
         int aberto = 0;                     /* já houve glBegin deste tipo? */
 
         if (passadaDoBloco(tipo) != passada) continue;
+        if (tipo == LAVA && programaLava) continue;     /* lavaDoPedaco */
 
         for (lx = 0; lx < LADO_PEDACO; lx++)
             for (y = 0; y < ALTURA_MUNDO; y++)
@@ -1406,14 +1680,23 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
 #else
                     if (p->blocos[lx][y][lz] != tipo) continue;
 #endif
-                    if (tipo == PLANTA) {       /* planos cruzados: à parte */
-                        desenhaPlanta(x, y, z);
+                    if (ehPlanta(tipo)) {       /* planos cruzados: à parte */
+                        desenhaPlanta(x, y, z, celulaDaPlanta(tipo));
+                        continue;
+                    }
+                    if (tipo == LANTERNA) {     /* modelo próprio: à parte */
+                        if (aberto) { glEnd(); aberto = 0; }
+                        desenhaLanterna((float)x, (float)y, (float)z);
                         continue;
                     }
                     faces = facesVisiveis(x, y, z);
                     if (faces == 0) continue;   /* enterrado */
                     if (!aberto) {
                         estadoDoBloco(tipo);
+                        /* peso do vento: fica valendo para os vértices
+                           seguintes (gravado na lista) */
+                        glMultiTexCoord1f(GL_TEXTURE1,
+                                          tipo == FOLHA ? PESO_VENTO_FOLHA : 0.0f);
                         glBegin(GL_QUADS);
                         aberto = 1;
                     }
@@ -1421,14 +1704,16 @@ static void desenhaAgrupadoDoPedaco(Pedaco *p, int passada)
                                  faces, (float)x, (float)y, (float)z);
                 }
         if (aberto) glEnd();
+        glMultiTexCoord1f(GL_TEXTURE1, 0.0f);   /* o resto não balança */
     }
 }
 
-/* Grava as três listas do pedaço p: passada opaca, passada de recorte
-   e superfície da água. GL_COMPILE só grava, não desenha. */
+/* Grava as quatro listas do pedaço p: passada opaca, passada de
+   recorte, superfície da água e faces da lava. GL_COMPILE só grava,
+   não desenha. */
 static void gravaListas(Pedaco *p)
 {
-    if (p->listas == 0) p->listas = glGenLists(3);  /* reaproveitadas */
+    if (p->listas == 0) p->listas = glGenLists(4);  /* reaproveitadas */
 
     glNewList(p->listas + PASSADA_OPACA, GL_COMPILE);
     desenhaAgrupadoDoPedaco(p, PASSADA_OPACA);
@@ -1440,6 +1725,10 @@ static void gravaListas(Pedaco *p)
 
     glNewList(p->listas + 2, GL_COMPILE);
     superficieAguaDoPedaco(p);
+    glEndList();
+
+    glNewList(p->listas + 3, GL_COMPILE);
+    lavaDoPedaco(p);
     glEndList();
 
     p->sujo = 0;
@@ -1490,7 +1779,9 @@ void desenhaOpacos(void)
 
     glEnable(GL_ALPHA_TEST);
     glAlphaFunc(GL_GREATER, 0.5f);          /* só passa o que tem alfa > 0,5 */
+    ligaVento();                            /* folhas e plantas balançam */
     desenhaPassada(PASSADA_RECORTE);
+    desligaVento();
     glDisable(GL_ALPHA_TEST);
 }
 
@@ -1729,12 +2020,16 @@ void defineLuzDoCenario(void)
 
 /* Material branco difuso preserva as cores do atlas com GL_MODULATE.
    Água e vidro recebem uma componente especular mais forte; no OpenGL
-   1.0 ela continua sendo modulada pela textura, sem separação posterior. */
+   1.0 ela continua sendo modulada pela textura, sem separação
+   posterior. A lanterna tem emissão: fica clara mesmo sem luz nenhuma
+   chegando nela (a luz que ela joga nos vizinhos é outra coisa, ver
+   DESERTO, LAVA E LUZ). */
 void aplicaMaterial(int tipo)
 {
     const GLfloat ambiente[] = { 0.28f, 0.28f, 0.28f, 1.0f };
     const GLfloat difusa[] = { 1.0f, 1.0f, 1.0f, 1.0f };
     GLfloat especular[] = { 0.12f, 0.12f, 0.12f, 1.0f };
+    GLfloat emissao[] = { 0.0f, 0.0f, 0.0f, 1.0f };
     GLfloat brilho = 12.0f;
 
     if (tipo == VIDRO) {
@@ -1743,9 +2038,14 @@ void aplicaMaterial(int tipo)
     } else if (tipo == AGUA) {
         especular[0] = 0.65f; especular[1] = 0.75f; especular[2] = 0.85f;
         brilho = 64.0f;
-    } else if (tipo == PEDRA) {
+    } else if (tipo == PEDRA || tipo == TIJOLO || tipo == ARENITO ||
+               tipo == ARGILA) {
         especular[0] = especular[1] = especular[2] = 0.22f;
         brilho = 18.0f;
+    } else if (tipo == LANTERNA) {
+        emissao[0] = 0.75f; emissao[1] = 0.55f; emissao[2] = 0.30f;
+    } else if (tipo == LAVA) {              /* sem shader: clara pela emissão */
+        emissao[0] = 0.95f; emissao[1] = 0.45f; emissao[2] = 0.12f;
     } else if (tipo == NUVEM) {
         especular[0] = especular[1] = especular[2] = 0.18f;
         brilho = 18.0f;
@@ -1755,6 +2055,7 @@ void aplicaMaterial(int tipo)
     glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, difusa);
     glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, especular);
     glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, brilho);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, emissao);
 }
 
 /* Coluna de 12 lados. Em GL_SMOOTH, a normal varia em cada vértice;
@@ -1839,6 +2140,8 @@ static int texturaDoBloco(int tipo)
     switch (tipo) {
         case GRAMA: case TERRA: case PEDRA: case TRONCO:
         case FOLHA: case AREIA: case NEVE: case NUVEM:
+        case ARENITO: case CACTO: case TABUAS: case TIJOLO:
+        case ARGILA:
             return tipo;
         default: return -1;
     }
@@ -1854,13 +2157,19 @@ static void corBaseTextura(int tipo, int *r, int *g, int *b)
         case FOLHA: *r=45; *g=112; *b=38; break;
         case AREIA: *r=218; *g=199; *b=135; break;
         case NEVE: *r=225; *g=238; *b=248; break;
+        case ARENITO: *r=214; *g=196; *b=136; break;
+        case CACTO: *r=78; *g=144; *b=60; break;
+        case TABUAS: *r=170; *g=128; *b=78; break;
+        case TIJOLO: *r=150; *g=70; *b=56; break;
+        case ARGILA: *r=152; *g=94; *b=67; break;
         default: *r=220; *g=232; *b=240; break;
     }
 }
 
 static void inicializaTexturas(void)
 {
-    const int tipos[] = {GRAMA,TERRA,PEDRA,TRONCO,FOLHA,AREIA,NEVE,NUVEM};
+    const int tipos[] = {GRAMA,TERRA,PEDRA,TRONCO,FOLHA,AREIA,NEVE,NUVEM,
+                         ARENITO,CACTO,TABUAS,TIJOLO,ARGILA};
     unsigned char pixels[16*16*4];
     int t,x,y,k;
     for (t=0; t<(int)(sizeof(tipos)/sizeof(tipos[0])); ++t) {
@@ -1874,6 +2183,12 @@ static void inicializaTexturas(void)
             if (tipo==PEDRA && ((x*3+y*5)%11)==0) variacao -= 18;
             if (tipo==AREIA) variacao /= 2;
             if (tipo==NEVE || tipo==NUVEM) variacao /= 3;
+            if (tipo==ARENITO) variacao = variacao/2 + ((y%8)==3 ? -20 : 0);
+            if (tipo==CACTO) variacao += ((x%4)==2 ? -18 : 4);
+            if (tipo==TABUAS) variacao += ((y%4)==3 ? -40 : 0);
+            if (tipo==TIJOLO && ((y%4)==3 || ((x+((y/4)%2)*4)%8)==7))
+                variacao = 70;              /* argamassa clara */
+            if (tipo==ARGILA) variacao /= 3;
             k=(y*16+x)*4;
             pixels[k]=(unsigned char)fmaxf(0,fminf(255,br+variacao));
             pixels[k+1]=(unsigned char)fmaxf(0,fminf(255,bg+variacao));
@@ -1954,8 +2269,112 @@ static void inicializaShaders(void)
         " float a=f*(1.0-vUV.y)*p;"
         " vec3 c=mix(vec3(1.0,0.08,0.01),vec3(1.0,0.88,0.12),1.0-vUV.y);"
         " gl_FragColor=vec4(c,a); }\n";
+    /* Lava: a cor vem só do tempo e da posição no mundo, sem as luzes,
+       por isso continua clara à noite. A posição é arredondada para a
+       grade de 16 x 16 texels do bloco, para o brilho andar em pixels,
+       como nas texturas do atlas. Soma de senos em direções diferentes
+       e velocidades diferentes: manchas que se deslocam e se misturam.
+       A neblina do pipeline fixo é refeita aqui (gl_Fog, linear), para a
+       lava sumir na distância junto com o resto. */
+    const char *vertLava=
+        "#version 120\n varying vec3 vPos; void main(){ vPos=gl_Vertex.xyz;"
+        " vec4 olho=gl_ModelViewMatrix*gl_Vertex; gl_FogFragCoord=length(olho.xyz);"
+        " gl_Position=gl_ProjectionMatrix*olho; }\n";
+    const char *fragLava=
+        "#version 120\n uniform float uTempo; varying vec3 vPos; void main(){"
+        " vec2 p=vPos.xz+vec2(vPos.y*0.7,-vPos.y*0.4);"
+        " p=(floor(p*16.0)+0.5)/16.0;"
+        " float n=sin(p.x*3.1+uTempo*0.9)*sin(p.y*2.7-uTempo*0.7)"
+        "        +0.5*sin((p.x+p.y)*5.3+uTempo*1.7)"
+        "        +0.25*sin(p.x*9.1-p.y*7.3+uTempo*2.3);"
+        " n=n*0.33+0.5;"
+        " vec3 c=mix(vec3(0.50,0.06,0.02),vec3(1.0,0.42,0.04),smoothstep(0.25,0.65,n));"
+        " c=mix(c,vec3(1.0,0.88,0.35),smoothstep(0.78,0.97,n));"
+        " float f=clamp((gl_Fog.end-gl_FogFragCoord)*gl_Fog.scale,0.0,1.0);"
+        " gl_FragColor=vec4(mix(gl_Fog.color.rgb,c,f),1.0); }\n";
+    /* Vento: o deslocamento é calculado no mundo (uMundo leva do olho ao
+       mundo), para o balanço não girar junto com a câmera, e depende só
+       da posição: dois vértices no mesmo lugar andam juntos, e as folhas
+       vizinhas não se separam. A iluminação refaz a do pipeline fixo
+       (por vértice, com a cor como material ambiente e difuso, a
+       especular separada e as luzes ligadas em uLigada), e a neblina
+       também, para as folhas não destoarem do resto. */
+    const char *vertVento=
+        "#version 120\n"
+        "uniform float uTempo; uniform mat4 uMundo; uniform float uLigada[5];"
+        " uniform float uIluminacao; varying vec2 vUV; varying vec4 vCor; varying vec3 vEsp;\n"
+        "void main(){ vec4 olho=gl_ModelViewMatrix*gl_Vertex; vec3 w=(uMundo*olho).xyz;"
+        " float peso=gl_MultiTexCoord1.x*(0.75+0.25*sin(uTempo*0.45+w.x*0.05));"
+        " vec3 d=vec3(sin(uTempo*1.7+w.x*0.55+w.z*0.35)*0.07+sin(uTempo*3.3+w.z*1.1)*0.025,0.0,"
+        "             cos(uTempo*1.3+w.z*0.5-w.x*0.2)*0.05);"
+        " olho.xyz+=transpose(mat3(uMundo))*(d*peso);"
+        " gl_Position=gl_ProjectionMatrix*olho; gl_FogFragCoord=abs(olho.z);"
+        " vUV=gl_MultiTexCoord0.st; vEsp=vec3(0.0);"
+        " if(uIluminacao<0.5){ vCor=gl_Color; return; }"
+        " vec3 n=normalize(gl_NormalMatrix*gl_Normal); vec3 v=normalize(-olho.xyz);"
+        " vec3 c=gl_FrontMaterial.emission.rgb+gl_LightModel.ambient.rgb*gl_Color.rgb;"
+        " for(int i=0;i<5;i++){ if(uLigada[i]<0.5) continue;"
+        "  vec4 p=gl_LightSource[i].position; vec3 l; float at=1.0;"
+        "  if(p.w==0.0) l=normalize(p.xyz); else { vec3 dl=p.xyz-olho.xyz; float r=length(dl); l=dl/r;"
+        "   at=1.0/(gl_LightSource[i].constantAttenuation+gl_LightSource[i].linearAttenuation*r"
+        "          +gl_LightSource[i].quadraticAttenuation*r*r); }"
+        "  float nl=max(dot(n,l),0.0);"
+        "  c+=at*(gl_LightSource[i].ambient.rgb+nl*gl_LightSource[i].diffuse.rgb)*gl_Color.rgb;"
+        "  if(nl>0.0) vEsp+=at*pow(max(dot(n,normalize(l+v)),0.0),gl_FrontMaterial.shininess)"
+        "                  *gl_LightSource[i].specular.rgb*gl_FrontMaterial.specular.rgb; }"
+        " vCor=vec4(clamp(c,0.0,1.0),gl_Color.a); }\n";
+    const char *fragVento=
+        "#version 120\n uniform sampler2D uAtlas; uniform float uNeblina;"
+        " varying vec2 vUV; varying vec4 vCor; varying vec3 vEsp; void main(){"
+        " vec4 c=texture2D(uAtlas,vUV)*vCor; if(c.a<=0.5) discard;"
+        " c.rgb=clamp(c.rgb+vEsp,0.0,1.0);"
+        " if(uNeblina>0.5){ float f=clamp((gl_Fog.end-gl_FogFragCoord)*gl_Fog.scale,0.0,1.0);"
+        "  c.rgb=mix(gl_Fog.color.rgb,c.rgb,f); }"
+        " gl_FragColor=c; }\n";
     programaAgua=criaPrograma(vertAgua,fragAgua);
     programaFogo=criaPrograma(vertFogo,fragFogo);
+    programaVento=criaPrograma(vertVento,fragVento);
+    /* Tela (efeito com o olho dentro da água ou da lava): cada pixel lê
+       a imagem da cena um pouco deslocado por ondas que andam com o
+       tempo (a onda), mistura a cor do líquido (a mistura) e escurece
+       as bordas, mais longe do centro (a vinheta). */
+    {
+        const char *vertTela=
+            "#version 120\n void main(){ gl_Position=gl_Vertex; }\n";
+        const char *fragTela=
+            "#version 120\n uniform sampler2D uImagem; uniform vec2 uTamanho;"
+            " uniform float uTempo; uniform vec3 uCor; uniform float uMistura;"
+            " uniform float uOnda; void main(){"
+            " vec2 uv=gl_FragCoord.xy/uTamanho;"
+            " vec2 d=vec2(sin(uv.y*22.0+uTempo*2.1)+0.5*sin(uv.y*41.0-uTempo*3.3),"
+            "             cos(uv.x*18.0+uTempo*1.7)+0.5*cos(uv.x*37.0+uTempo*2.9));"
+            " uv=clamp(uv+d*uOnda,vec2(0.001),vec2(0.999));"
+            " vec3 c=texture2D(uImagem,uv).rgb;"
+            " c=mix(c,c*uCor*1.6,uMistura)+uCor*uMistura*0.25;"
+            " vec2 m=gl_FragCoord.xy/uTamanho-0.5;"
+            " c*=1.0-smoothstep(0.30,0.80,length(m))*0.65;"
+            " gl_FragColor=vec4(c,1.0); }\n";
+        programaTela=criaPrograma(vertTela,fragTela);
+        if (programaTela) {
+            telaTempoLoc=glGetUniformLocation(programaTela,"uTempo");
+            telaTamanhoLoc=glGetUniformLocation(programaTela,"uTamanho");
+            telaCorLoc=glGetUniformLocation(programaTela,"uCor");
+            telaMisturaLoc=glGetUniformLocation(programaTela,"uMistura");
+            telaOndaLoc=glGetUniformLocation(programaTela,"uOnda");
+            telaImagemLoc=glGetUniformLocation(programaTela,"uImagem");
+        } else fprintf(stderr,"Aviso: efeito embaixo da agua indisponivel.\n");
+    }
+    if (programaVento) {
+        ventoTempoLoc=glGetUniformLocation(programaVento,"uTempo");
+        ventoMundoLoc=glGetUniformLocation(programaVento,"uMundo");
+        ventoLigadaLoc=glGetUniformLocation(programaVento,"uLigada");
+        ventoIluminacaoLoc=glGetUniformLocation(programaVento,"uIluminacao");
+        ventoNeblinaLoc=glGetUniformLocation(programaVento,"uNeblina");
+        ventoAtlasLoc=glGetUniformLocation(programaVento,"uAtlas");
+    } else fprintf(stderr,"Aviso: shader do vento indisponivel; folhas paradas.\n");
+    programaLava=criaPrograma(vertLava,fragLava);
+    if (programaLava) tempoLavaLoc=glGetUniformLocation(programaLava,"uTempo");
+    else fprintf(stderr,"Aviso: shader da lava indisponivel; lava sem animacao.\n");
     if (programaAgua && programaFogo) {
         tempoAguaLoc=glGetUniformLocation(programaAgua,"uTempo");
         luzAguaLoc=glGetUniformLocation(programaAgua,"uLuz");
@@ -1984,6 +2403,57 @@ static void desenhaAgua(void)
 #endif
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glUseProgram(0); glEnable(GL_LIGHTING);
+}
+
+/* Liga o programa do vento para a passada de recorte (desenhaOpacos).
+   A matriz do modelo e da vista, neste ponto, é só a da câmera: a
+   inversa dela leva do olho ao mundo. Como a câmera só gira e anda, a
+   inversa é a rotação transposta e a translação desfeita. */
+static void ligaVento(void)
+{
+    GLfloat v[16], m[16], ligada[5];
+    int i, j;
+
+    if (!ventoNasPlantas || !programaVento) return;
+    glGetFloatv(GL_MODELVIEW_MATRIX, v);
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++) m[j * 4 + i] = v[i * 4 + j];  /* transposta */
+    for (i = 0; i < 3; i++)
+        m[12 + i] = -(m[i] * v[12] + m[4 + i] * v[13] + m[8 + i] * v[14]);
+    m[3] = m[7] = m[11] = 0.0f; m[15] = 1.0f;
+    for (i = 0; i < 5; i++) ligada[i] = glIsEnabled(GL_LIGHT0 + i) ? 1.0f : 0.0f;
+
+    glUseProgram(programaVento);
+    glUniform1f(ventoTempoLoc, glutGet(GLUT_ELAPSED_TIME) / 1000.0f);
+    glUniformMatrix4fv(ventoMundoLoc, 1, GL_FALSE, m);
+    glUniform1fv(ventoLigadaLoc, 5, ligada);
+    glUniform1f(ventoIluminacaoLoc, glIsEnabled(GL_LIGHTING) ? 1.0f : 0.0f);
+    glUniform1f(ventoNeblinaLoc, glIsEnabled(GL_FOG) ? 1.0f : 0.0f);
+    glUniform1i(ventoAtlasLoc, 0);
+}
+
+static void desligaVento(void)
+{
+    if (programaVento) glUseProgram(0);
+}
+
+/* Faces da lava, com o programa da lava. A lava é opaca: escreve na
+   profundidade como os outros blocos, então a ordem não importa. */
+static void desenhaLava(void)
+{
+    int k;
+    if (!programaLava) return;              /* sem shader: vai na lista opaca */
+    glUseProgram(programaLava);
+    glUniform1f(tempoLavaLoc, glutGet(GLUT_ELAPSED_TIME) / 1000.0f);
+    for (k = 0; k < MAX_PEDACOS; k++) if (pedacos[k].ativo) {
+#if USA_LISTAS
+        if (pedacos[k].sujo) gravaListas(&pedacos[k]);
+        glCallList(pedacos[k].listas + 3);
+#else
+        lavaDoPedaco(&pedacos[k]);
+#endif
+    }
+    glUseProgram(0);
 }
 
 static void desenhaFogo(void)
@@ -2045,7 +2515,15 @@ void corDaFace(int tipo, float brilho, float tom)
         case ZUMBI_CAMISA: r = 0.15f; g = 0.35f; b = 0.45f; break;
         case ZUMBI_CALCA:  r = 0.25f; g = 0.20f; b = 0.45f; break;
         case ZUMBI_DANO:   r = 0.90f; g = 0.15f; b = 0.15f; break;
-        default:     r = 1.00f; g = 0.00f; b = 1.00f; break;   /* rosa = tipo desconhecido */
+        case ESQUELETO_OSSO:   r = 0.86f; g = 0.85f; b = 0.80f; break;
+        case ESQUELETO_SOMBRA: r = 0.30f; g = 0.30f; b = 0.30f; break;
+        case ARCO:             r = 0.45f; g = 0.30f; b = 0.15f; break;
+        case CREEPER_PELE:     r = 0.36f; g = 0.72f; b = 0.30f; break;
+        case CREEPER_ROSTO:    r = 0.05f; g = 0.10f; b = 0.05f; break;
+        case CREEPER_PAVIO:    r = 0.95f; g = 0.95f; b = 0.95f; break;
+        case FLECHA_HASTE:     r = 0.55f; g = 0.40f; b = 0.22f; break;
+        case FLECHA_PENA:      r = 0.92f; g = 0.92f; b = 0.92f; break;
+        default:    r = 1.00f; g = 0.00f; b = 1.00f; break;   /* rosa = tipo desconhecido */
     }
 
     (void)brilho; /* a iluminação real substitui o brilho manual por face */
@@ -2159,8 +2637,106 @@ static void facesDoBloco(int tipo, float tom, int faces,
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Lanterna: em vez do cubo inteiro, três peças empilhadas, medidas   */
+/* em 1/16 de bloco (o tamanho de um texel do atlas):                 */
+/*                                                                    */
+/*   alça    dois planos cruzados de 3 x 2, com o meio vazado         */
+/*   tampa   caixa de 4 x 2 x 4                                       */
+/*   corpo   caixa de 6 x 7 x 6, apoiada no chão                      */
+/*                                                                    */
+/* Cada face recebe só o retalho da célula CEL_LANTERNA que tem o     */
+/* tamanho dela, texel por texel (ver o desenho da célula):           */
+/*                                                                    */
+/*   retalho           x, y na célula   largura x altura              */
+/*   lado do corpo     0, 0             6 x 7                         */
+/*   topo do corpo     0, 9             6 x 6                         */
+/*   lado da tampa     6, 0             4 x 2                         */
+/*   topo da tampa     6, 2             4 x 4                         */
+/*   alça              11, 0            3 x 2                         */
+/* ------------------------------------------------------------------ */
+
+/* coordenada de textura do texel p (0..16) da célula, em s ou em t */
+static float texelDaLanterna(float inicio, float p)
+{
+    return inicio + p * (1.0f / CELULAS_POR_LADO) / TAMANHO_CELULA;
+}
+
+/* caixa de (x0, y0, z0) a (x1, y1, z1), em 1/16; o retalho lado vai nas
+   quatro laterais e o retalho topo no topo e na base (u, v, largura e
+   altura, em texels) */
+static void caixaDaLanterna(float x0, float y0, float z0, float x1, float y1, float z1,
+                            const float lado[4], const float topo[4])
+{
+    float s0, t0, l;
+    int f, v;
+
+    coordenadasDaCelula(CEL_LANTERNA, &s0, &t0, &l);
+    for (f = 0; f < 6; f++) {
+        const float *r = f < 4 ? lado : topo;
+        float u0 = texelDaLanterna(s0, r[0]), u1 = texelDaLanterna(s0, r[0] + r[2]);
+        float vc = texelDaLanterna(t0, r[1]), vb = texelDaLanterna(t0, r[1] + r[3]);
+        const float s[4] = { u0, u1, u1, u0 }, t[4] = { vb, vb, vc, vc };
+
+        glNormal3f(normaisDaFace[f][0], normaisDaFace[f][1], normaisDaFace[f][2]);
+        for (v = 0; v < 4; v++) {
+            glTexCoord2f(s[v], t[v]);
+            glVertex3f((x0 + verticesDaFace[f][v][0] * (x1 - x0)) / 16.0f,
+                       (y0 + verticesDaFace[f][v][1] * (y1 - y0)) / 16.0f,
+                       (z0 + verticesDaFace[f][v][2] * (z1 - z0)) / 16.0f);
+        }
+    }
+}
+
+void desenhaLanterna(float x, float y, float z)
+{
+    static const float ladoCorpo[4] = { 0, 0, 6, 7 }, topoCorpo[4] = { 0, 9, 6, 6 };
+    static const float ladoTampa[4] = { 6, 0, 4, 2 }, topoTampa[4] = { 6, 2, 4, 4 };
+    float s0, t0, l, u0, u1, vc, vb;
+    int plano;
+
+    aplicaMaterial(LANTERNA);               /* com emissão: acesa no escuro */
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, atlas);    /* também com a tecla X */
+    glColor3f(1.0f, 1.0f, 1.0f);
+
+    glPushMatrix();
+    glTranslatef(x, y, z);
+    glBegin(GL_QUADS);
+    caixaDaLanterna(5, 0, 5, 11, 7, 11, ladoCorpo, topoCorpo);
+    caixaDaLanterna(6, 7, 6, 10, 9, 10, ladoTampa, topoTampa);
+    glEnd();
+
+    /* alça: planos cruzados, vistos dos dois lados */
+    coordenadasDaCelula(CEL_LANTERNA, &s0, &t0, &l);
+    u0 = texelDaLanterna(s0, 11); u1 = texelDaLanterna(s0, 14);
+    vc = texelDaLanterna(t0, 0);  vb = texelDaLanterna(t0, 2);
+    glDisable(GL_CULL_FACE);
+    glNormal3f(0.0f, 1.0f, 0.0f);
+    for (plano = 0; plano < 2; plano++) {
+        glPushMatrix();
+        glTranslatef(0.5f, 0.0f, 0.5f);
+        glRotatef(45.0f + 90.0f * plano, 0.0f, 1.0f, 0.0f);
+        glBegin(GL_QUADS);
+        glTexCoord2f(u0, vb); glVertex3f(-1.5f / 16.0f,  9.0f / 16.0f, 0.0f);
+        glTexCoord2f(u1, vb); glVertex3f( 1.5f / 16.0f,  9.0f / 16.0f, 0.0f);
+        glTexCoord2f(u1, vc); glVertex3f( 1.5f / 16.0f, 11.0f / 16.0f, 0.0f);
+        glTexCoord2f(u0, vc); glVertex3f(-1.5f / 16.0f, 11.0f / 16.0f, 0.0f);
+        glEnd();
+        glPopMatrix();
+    }
+    glEnable(GL_CULL_FACE);
+    glPopMatrix();
+
+    aplicaMaterial(VAZIO);                  /* sem emissão no que vem depois */
+}
+
 void desenhaBloco(int tipo, float tom, int faces)
 {
+    if (tipo == LANTERNA) {                 /* itens, barra e blocoEm */
+        desenhaLanterna(0.0f, 0.0f, 0.0f);
+        return;
+    }
     estadoDoBloco(tipo);
 
     glBegin(GL_QUADS);
@@ -2272,20 +2848,26 @@ float espalha(int x, int z, unsigned int canal)
 /* 0, floorf dá -1. O ruído de Perlin trocaria só esta função.        */
 /* ------------------------------------------------------------------ */
 
-float ruidoValor(float x, float z)
+float ruidoValorCanal(float x, float z, unsigned int canal)
 {
     float fx = floorf(x), fz = floorf(z);
     int   x0 = (int)fx, z0 = (int)fz;
     float tx = suave(x - fx), tz = suave(z - fz);
 
-    float v00 = espalha(x0,     z0,     CANAL_TERRENO);
-    float v10 = espalha(x0 + 1, z0,     CANAL_TERRENO);
-    float v01 = espalha(x0,     z0 + 1, CANAL_TERRENO);
-    float v11 = espalha(x0 + 1, z0 + 1, CANAL_TERRENO);
+    float v00 = espalha(x0,     z0,     canal);
+    float v10 = espalha(x0 + 1, z0,     canal);
+    float v01 = espalha(x0,     z0 + 1, canal);
+    float v11 = espalha(x0 + 1, z0 + 1, canal);
 
     float baixo = v00 + tx * (v10 - v00);
     float cima  = v01 + tx * (v11 - v01);
     return baixo + tz * (cima - baixo);
+}
+
+/* o ruído do relevo; o dos biomas usa outro canal (biomaEm) */
+float ruidoValor(float x, float z)
+{
+    return ruidoValorCanal(x, z, CANAL_TERRENO);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2369,6 +2951,13 @@ int alturaDoTerreno(int x, int z)
 /*   y >= h - 3                       TERRA  algumas camadas          */
 /*   o resto, mais embaixo            PEDRA                           */
 /*                                                                    */
+/* No deserto (biomaEm) a sequência é outra, sem grama nem neve:      */
+/*                                                                    */
+/*   y > h, até NIVEL_AGUA            AGUA     oásis                  */
+/*   y >= h - 2                       AREIA    três camadas           */
+/*   y >= h - 6                       ARENITO  a areia compactada     */
+/*   o resto                          PEDRA                           */
+/*                                                                    */
 /* A ordem dos if importa: o primeiro que for verdadeiro decide. Por  */
 /* isso a NEVE vem antes da GRAMA; se viesse depois, nunca seria      */
 /* escolhida, porque o topo já teria virado grama.                    */
@@ -2386,6 +2975,16 @@ void colunaEm(int x, int z)
 #endif
     int y;
 
+    if (biomaEm(x, z) == BIOMA_DESERTO) {
+        for (y = 0; y <= h || y <= NIVEL_AGUA; y++) {
+            if (y > h)            colocaBloco(AGUA,    x, y, z);
+            else if (y >= h - 2)  colocaBloco(AREIA,   x, y, z);
+            else if (y >= h - 6)  colocaBloco(ARENITO, x, y, z);
+            else                  colocaBloco(PEDRA,   x, y, z);
+        }
+        return;
+    }
+
     /* sobe até o topo da coluna, ou até o nível da água se ela for mais
        baixa, para preencher lagos e mar */
     for (y = 0; y <= h || y <= NIVEL_AGUA; y++) {
@@ -2400,14 +2999,266 @@ void colunaEm(int x, int z)
 }
 
 /* ------------------------------------------------------------------ */
+/* Bioma da coluna (x, z): um ruído de valor de duas oitavas no canal */
+/* CANAL_BIOMA, com frequência bem menor que a do relevo. Assim cada  */
+/* bioma ocupa uma região grande e contínua, e não colunas soltas. Os */
+/* valores acima de LIMIAR_DESERTO são deserto.                       */
+/*                                                                    */
+/* O relevo não muda com o bioma; muda só o que cobre a coluna        */
+/* (colunaEm) e o que nasce nela (vegetacaoEm). DESLOCA_BIOMA_X move  */
+/* o mapa de biomas para o lado, para a semente padrão começar no     */
+/* campo com o deserto à vista.                                       */
+/* ------------------------------------------------------------------ */
+
+int biomaEm(int x, int z)
+{
+    float bx = (x + DESLOCA_BIOMA_X) * FREQUENCIA_BIOMA;
+    float bz = z * FREQUENCIA_BIOMA;
+    float r = (ruidoValorCanal(bx, bz, CANAL_BIOMA) +
+               0.5f * ruidoValorCanal(bx * 2.0f + 31.7f, bz * 2.0f + 47.3f,
+                                      CANAL_BIOMA)) / 1.5f;
+
+    return r > LIMIAR_DESERTO ? BIOMA_DESERTO : BIOMA_CAMPO;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ruínas. O mundo é dividido em regiões de LADO_REGIAO_RUINA x       */
+/* LADO_REGIAO_RUINA colunas; cada região sorteia (pelo espalhamento, */
+/* como tudo aqui) UM lugar candidato e se ele recebe a ruína. Assim  */
+/* duas ruínas nunca se encostam, e qualquer pedaço sabe calcular     */
+/* onde estão as ruínas vizinhas sem depender da ordem de geração.    */
+/*                                                                    */
+/* O candidato só vira ruína se o terreno em volta for todo deserto,  */
+/* fora da água e quase plano (desnível de até 3 blocos).             */
+/* ------------------------------------------------------------------ */
+
+/* 1 se a região (rx, rz) tem ruína; o centro dela vai em *cx e *cz */
+static int ruinaDaRegiao(int rx, int rz, int *cx, int *cz)
+{
+    int x, z, h, dx, dz;
+    int util = LADO_REGIAO_RUINA - 2 * (RAIO_RUINA + 2);   /* longe da borda */
+
+    if (espalha(rx, rz, CANAL_RUINA) >= PROB_RUINA) return 0;
+    x = rx * LADO_REGIAO_RUINA + RAIO_RUINA + 2 +
+        (int)(espalha(rx + 7, rz, CANAL_RUINA) * util);
+    z = rz * LADO_REGIAO_RUINA + RAIO_RUINA + 2 +
+        (int)(espalha(rx, rz + 7, CANAL_RUINA) * util);
+
+    h = alturaDoTerreno(x, z);
+    if (h <= NIVEL_AGUA + FAIXA_AREIA) return 0;
+    for (dx = -RAIO_RUINA; dx <= RAIO_RUINA; dx++)
+        for (dz = -RAIO_RUINA; dz <= RAIO_RUINA; dz++) {
+            if (biomaEm(x + dx, z + dz) != BIOMA_DESERTO) return 0;
+            if (abs(alturaDoTerreno(x + dx, z + dz) - h) > 3) return 0;
+        }
+    *cx = x;
+    *cz = z;
+    return 1;
+}
+
+/* divisão que arredonda para baixo também nos negativos (como pedacoDe) */
+static int regiaoDe(int c)
+{
+    return c >= 0 ? c / LADO_REGIAO_RUINA : (c + 1) / LADO_REGIAO_RUINA - 1;
+}
+
+/* 1 se (x, z) é o centro de uma ruína */
+static int centroDeRuina(int x, int z)
+{
+    int cx, cz;
+    return ruinaDaRegiao(regiaoDe(x), regiaoDe(z), &cx, &cz) && cx == x && cz == z;
+}
+
+/* 1 se (x, z) fica dentro de uma ruína ou encostado nela: ali não
+   nasce cacto. A ruína é menor que a região, então basta olhar as
+   regiões das quatro quinas em volta. */
+static int pertoDeRuina(int x, int z)
+{
+    int d = RAIO_RUINA + 1, i, cx, cz;
+
+    for (i = 0; i < 4; i++) {
+        int qx = x + (i & 1 ? d : -d), qz = z + (i & 2 ? d : -d);
+        if (ruinaDaRegiao(regiaoDe(qx), regiaoDe(qz), &cx, &cz) &&
+            abs(x - cx) <= d && abs(z - cz) <= d)
+            return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Uma ruína de 5 x 5 centrada em (x, z), vista de cima:              */
+/*                                                                    */
+/*     P P P P P      P  parede quebrada de tijolo ou arenito, com    */
+/*     P . . . P         0 a 3 blocos de altura (sorteio por coluna)  */
+/*     P . L . P      L  lanterna no meio, sobre o piso               */
+/*     P . . A P      A  um bloco de argila                           */
+/*     P P P P P      .  piso de arenito, livre por cima              */
+/*                                                                    */
+/* O piso fica na altura h do centro: as colunas mais baixas são      */
+/* completadas com arenito e as mais altas, cortadas.                 */
+/* ------------------------------------------------------------------ */
+
+void ruinaEm(int x, int z)
+{
+    int h = alturaDoTerreno(x, z), dx, dz, y;
+
+    for (dx = -RAIO_RUINA; dx <= RAIO_RUINA; dx++)
+        for (dz = -RAIO_RUINA; dz <= RAIO_RUINA; dz++) {
+            int cx = x + dx, cz = z + dz;
+            int borda = abs(dx) == RAIO_RUINA || abs(dz) == RAIO_RUINA;
+            int topo = alturaDoTerreno(cx, cz);
+            float r = espalha(cx, cz, CANAL_PAREDE);
+            int altura = borda ? (int)(r * 4.0f) : 0;           /* 0 a 3 */
+            int material = espalha(cz, cx, CANAL_PAREDE) < 0.5f ? TIJOLO : ARENITO;
+
+            for (y = topo + 1; y < h; y++) colocaBloco(ARENITO, cx, y, cz);
+            colocaBloco(ARENITO, cx, h, cz);                    /* piso */
+            for (y = h + 1; y <= h + 4; y++)                    /* limpa */
+                colocaBloco(y <= h + altura ? material : VAZIO, cx, y, cz);
+        }
+    colocaBloco(LANTERNA, x, h + 1, z);
+    colocaBloco(ARGILA, x + 1, h + 1, z + 1);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lagos de lava. Como as ruínas: regiões de LADO_REGIAO_LAGO, cada   */
+/* uma sorteia um lugar, o tamanho (3 a 6 blocos em x e em z) e se    */
+/* tem o lago. Ele só fica onde é tudo deserto, quase plano (desnível */
+/* de até 2) e longe das ruínas.                                      */
+/*                                                                    */
+/* A lava tem UM bloco de profundidade, no lugar do topo da coluna:   */
+/* quem cai nela consegue pular para fora (o pulo sobe 1,22 bloco).   */
+/* Os cantos dos lagos de 4 ou mais são cortados, para não ficarem    */
+/* retângulos. Visto de lado, na altura h da lava:                    */
+/*                                                                    */
+/*      P L L L L P        P  borda de pedra, em volta de todo o lago */
+/*      P P P P P P        L  lava                                    */
+/*      . . . . . .           embaixo, pedra até o chão               */
+/*                                                                    */
+/* A lava nunca fica com ar embaixo ou do lado: o fundo e a borda são */
+/* de pedra, completados para baixo até o terreno.                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct { int x0, z0, largura, fundo, h; } Lago;
+
+static int regiaoDoLago(int c)
+{
+    return c >= 0 ? c / LADO_REGIAO_LAGO : (c + 1) / LADO_REGIAO_LAGO - 1;
+}
+
+/* 1 se a coluna (dx, dz) do lago faz parte dele (cantos cortados) */
+static int dentroDoLago(const Lago *l, int dx, int dz)
+{
+    int canto = (dx == 0 || dx == l->largura - 1) && (dz == 0 || dz == l->fundo - 1);
+    return !(canto && l->largura >= 4 && l->fundo >= 4);
+}
+
+/* 1 se a região (rx, rz) tem lago; os dados dele vão em *l */
+static int lagoDaRegiao(int rx, int rz, Lago *l)
+{
+    int util = LADO_REGIAO_LAGO - 12, dx, dz, i, cx, cz;
+
+    if (espalha(rx, rz, CANAL_LAGO) >= PROB_LAGO) return 0;
+    l->largura = 3 + (int)(espalha(rx + 3, rz, CANAL_LAGO) * 4.0f);   /* 3 a 6 */
+    l->fundo   = 3 + (int)(espalha(rx, rz + 3, CANAL_LAGO) * 4.0f);
+    l->x0 = rx * LADO_REGIAO_LAGO + 6 + (int)(espalha(rx + 7, rz, CANAL_LAGO) * util);
+    l->z0 = rz * LADO_REGIAO_LAGO + 6 + (int)(espalha(rx, rz + 7, CANAL_LAGO) * util);
+    l->h  = alturaDoTerreno(l->x0 + l->largura / 2, l->z0 + l->fundo / 2);
+    if (l->h <= NIVEL_AGUA + FAIXA_AREIA) return 0;
+
+    for (dx = -1; dx <= l->largura; dx++)          /* o lago e a borda */
+        for (dz = -1; dz <= l->fundo; dz++) {
+            int x = l->x0 + dx, z = l->z0 + dz;
+            if (biomaEm(x, z) != BIOMA_DESERTO) return 0;
+            if (abs(alturaDoTerreno(x, z) - l->h) > 2) return 0;
+        }
+    for (i = 0; i < 4; i++) {                       /* nenhuma ruína perto */
+        int qx = l->x0 + (i & 1 ? l->largura + 6 : -6);
+        int qz = l->z0 + (i & 2 ? l->fundo + 6 : -6);
+        if (ruinaDaRegiao(regiaoDe(qx), regiaoDe(qz), &cx, &cz) &&
+            cx >= l->x0 - 6 && cx <= l->x0 + l->largura + 6 &&
+            cz >= l->z0 - 6 && cz <= l->z0 + l->fundo + 6)
+            return 0;
+    }
+    return 1;
+}
+
+/* 1 se a coluna (dx, dz) é da borda: fora do lago, encostada nele
+   (também na diagonal, para a borda fechar nos cantos) */
+static int bordaDoLago(const Lago *l, int dx, int dz)
+{
+    int a, b;
+
+    if (dx >= 0 && dx < l->largura && dz >= 0 && dz < l->fundo &&
+        dentroDoLago(l, dx, dz))
+        return 0;                           /* é lava */
+    for (a = dx - 1; a <= dx + 1; a++)
+        for (b = dz - 1; b <= dz + 1; b++)
+            if (a >= 0 && a < l->largura && b >= 0 && b < l->fundo &&
+                dentroDoLago(l, a, b))
+                return 1;
+    return 0;
+}
+
+/* Põe um lago: lava na altura h, com pedra embaixo, completada para
+   baixo até o terreno, e nada por cima (tira cactos, arbustos e a areia
+   que sobrava acima de h). Na borda, a pedra vai da altura h até o topo
+   da coluna: onde o terreno é mais alto, a borda sobe com ele, e a lava
+   nunca encosta na areia. */
+static void lagoEm(const Lago *l)
+{
+    int dx, dz, y;
+
+    for (dx = -1; dx <= l->largura; dx++)
+        for (dz = -1; dz <= l->fundo; dz++) {
+            int x = l->x0 + dx, z = l->z0 + dz, topo;
+            int lava = dx >= 0 && dx < l->largura && dz >= 0 && dz < l->fundo &&
+                       dentroDoLago(l, dx, dz);
+            if (!lava && !bordaDoLago(l, dx, dz)) continue;
+            topo = alturaDoTerreno(x, z);
+            for (y = topo + 1; y < l->h; y++) colocaBloco(PEDRA, x, y, z);
+            colocaBloco(PEDRA, x, l->h - 1, z);             /* fundo */
+            if (lava) {
+                colocaBloco(LAVA, x, l->h, z);
+                for (y = l->h + 1; y <= l->h + 4; y++) colocaBloco(VAZIO, x, y, z);
+            } else {
+                int alto = topo > l->h ? topo : l->h;
+                for (y = l->h; y <= alto; y++) colocaBloco(PEDRA, x, y, z);
+                for (y = alto + 1; y <= alto + 3; y++) colocaBloco(VAZIO, x, y, z);
+            }
+        }
+}
+
+/* os lagos que tocam o pedaço com canto (x0, z0): basta olhar as
+   regiões que cruzam o pedaço, com folga do tamanho máximo do lago */
+static void lagosDoPedaco(int x0, int z0)
+{
+    int rx, rz;
+    Lago l;
+
+    for (rx = regiaoDoLago(x0 - 7); rx <= regiaoDoLago(x0 + LADO_PEDACO + 7); rx++)
+        for (rz = regiaoDoLago(z0 - 7); rz <= regiaoDoLago(z0 + LADO_PEDACO + 7); rz++)
+            if (lagoDaRegiao(rx, rz, &l)) lagoEm(&l);
+}
+
+/* ------------------------------------------------------------------ */
 /* Vegetação: decide, só pela posição e pela semente, o que nasce na  */
 /* coluna (x, z). Só na grama: nem na areia, nem na neve. Usa o canal */
 /* da vegetação, independente do relevo.                              */
 /*                                                                    */
 /*   r < PROB_ARVORE                  TRONCO  uma árvore (arvoreEm)   */
-/*   r < PROB_ARVORE + PROB_FLOR      PLANTA  uma flor, em planos     */
+/*   r < PROB_ARVORE + PROB_FLOR      PLANTA  uma muda, em planos     */
 /*                                            cruzados (semana 8)     */
+/*   ... + PROB_CAPIM                 CAPIM         também em planos  */
+/*   ... + PROB_FLOR_AMARELA          FLOR_AMARELA  cruzados          */
 /*   o resto                          VAZIO   nada                    */
+/*                                                                    */
+/* No deserto, em vez disso:                                          */
+/*                                                                    */
+/*   centro de uma ruína              TIJOLO  a ruína (ruinaEm)       */
+/*   r < PROB_CACTO                   CACTO   um cacto de 1 a 3       */
+/*                                            blocos (geraPedaco)     */
+/*   r < PROB_CACTO + PROB_ARBUSTO    ARBUSTO_SECO                    */
 /* ------------------------------------------------------------------ */
 
 int vegetacaoEm(int x, int z)
@@ -2415,13 +3266,26 @@ int vegetacaoEm(int x, int z)
     int h = alturaDoTerreno(x, z);
     float r;
 
+    if (biomaEm(x, z) == BIOMA_DESERTO) {
+        if (centroDeRuina(x, z)) return TIJOLO;
+        if (h <= NIVEL_AGUA + FAIXA_AREIA || pertoDeRuina(x, z)) return VAZIO;
+        r = espalha(x, z, CANAL_VEGETACAO);
+        if (r < PROB_CACTO)                return CACTO;
+        if (r < PROB_CACTO + PROB_ARBUSTO) return ARBUSTO_SECO;
+        return VAZIO;
+    }
     if (h <= NIVEL_AGUA + FAIXA_AREIA || h >= NIVEL_NEVE) return VAZIO;
     if (abs(x - (int)INICIO_X) <= RAIO_CLAREIRA &&
         abs(z - (int)INICIO_Z) <= RAIO_CLAREIRA)
         return VAZIO;   /* clareira no início: nada tapa a câmera de trás */
     r = espalha(x, z, CANAL_VEGETACAO);
     if (r < PROB_ARVORE)             return TRONCO;
-    if (r < PROB_ARVORE + PROB_FLOR) return PLANTA;
+    r -= PROB_ARVORE;
+    if (r < PROB_FLOR)               return PLANTA;
+    r -= PROB_FLOR;
+    if (r < PROB_CAPIM)              return CAPIM;
+    r -= PROB_CAPIM;
+    if (r < PROB_FLOR_AMARELA)       return FLOR_AMARELA;
     return VAZIO;
 }
 
@@ -2531,6 +3395,8 @@ void colocaBloco(int tipo, int x, int y, int z)
         p = pedacoEm(pedacoDe(x), pedacoDe(z));
         if (!p) return;                     /* pedaço não gerado */
         sujaPedacoEVizinhos(p->px, p->pz);  /* edição: regravar o desenho */
+        if (emiteLuz(tipo) || emiteLuz(p->blocos[localDe(x)][y][localDe(z)]))
+            fontesDeLuzSujas = 1;           /* colocou ou quebrou uma luz */
     }
     p->blocos[localDe(x)][y][localDe(z)] = (unsigned char)tipo;
 }
@@ -2554,7 +3420,7 @@ int topoDaColuna(int x, int z)
 
     for (y = ALTURA_MUNDO - 1; y >= 0; y--) {
         int tipo = blocoNoMundo(x, y, z);
-        if (tipo != VAZIO && tipo != NUVEM && tipo != PLANTA) return y;
+        if (tipo != VAZIO && tipo != NUVEM && !ehPlanta(tipo)) return y;
     }
     return -1;
 }
@@ -2721,8 +3587,18 @@ void geraPedaco(Pedaco *p, int px, int pz)
         for (z = z0 - MARGEM_COPA; z < z0 + LADO_PEDACO + MARGEM_COPA; z++) {
             int v = vegetacaoEm(x, z);
             if (v == TRONCO)      arvoreEm(x, z);
-            else if (v == PLANTA) colocaBloco(PLANTA, x, alturaDoTerreno(x, z) + 1, z);
+            else if (ehPlanta(v)) colocaBloco(v, x, alturaDoTerreno(x, z) + 1, z);
+            else if (v == TIJOLO) ruinaEm(x, z);
+            else if (v == CACTO) {          /* 1 a 3 blocos de altura */
+                int h = alturaDoTerreno(x, z), k;
+                int altura = 1 + (int)(espalha(x, z, CANAL_CACTO) * 3.0f);
+                for (k = 1; k <= altura; k++) colocaBloco(CACTO, x, h + k, z);
+            }
         }
+#endif
+
+#if !DEMO_PCG_RAND
+    lagosDoPedaco(x0, z0);          /* depois da vegetação: tira o que nasceu ali */
 #endif
 
     cenarioFixo();                                          /* 4 */
@@ -2733,6 +3609,7 @@ void geraPedaco(Pedaco *p, int px, int pz)
 
     pedacoGerando = NULL;
     p->ativo = 1;
+    fontesDeLuzSujas = 1;           /* as luzes dele entram na lista */
     sujaPedacoEVizinhos(px, pz);    /* o novo e as bordas dos vizinhos */
 }
 
@@ -2752,7 +3629,10 @@ void atualizaPedacos(void)
         if (pedacos[i].ativo &&
             (abs(pedacos[i].px - jx) > RAIO_PEDACOS ||
              abs(pedacos[i].pz - jz) > RAIO_PEDACOS))
+        {
             pedacos[i].ativo = 0;
+            fontesDeLuzSujas = 1;               /* as luzes dele saem da lista */
+        }
 
     for (px = jx - RAIO_PEDACOS; px <= jx + RAIO_PEDACOS; px++)     /* gera */
         for (pz = jz - RAIO_PEDACOS; pz <= jz + RAIO_PEDACOS; pz++)
@@ -2862,10 +3742,324 @@ void iniciaMundo(void)
     criaItem(MACA,   13.5f, topoDaColuna(13, 10) + 1.05f, 10.5f);
 }
 
+/* terra, folha, areia, água e neve saem da barra, mas continuam no mundo
+   e podem ser quebradas */
 const int tiposItens[NUM_ITENS] = {
-    GRAMA, TERRA, PEDRA, TRONCO, FOLHA, AREIA, AGUA, NEVE, VIDRO
+    GRAMA, PEDRA, TRONCO, TABUAS, TIJOLO, ARENITO, VIDRO, ARGILA, LANTERNA
 };
 int itemSelecionado = 0;
+
+
+/* ================================================================== */
+/* DESERTO, LAVA E LUZ                                                */
+/*                                                                    */
+/* O que o mundo ganha além do terreno: blocos que emitem luz, o      */
+/* bioma do deserto, a lava e os efeitos de shader do ambiente (vento */
+/* e distorção debaixo d'água). As funções abaixo são chamadas uma    */
+/* vez por quadro, por atualiza() e por desenha().                    */
+/* ================================================================== */
+
+
+/* ------------------------------------------------------------------ */
+/* Blocos que emitem luz                                              */
+/* A lanterna (e a lava, no deserto) iluminam o que está em volta com */
+/* luzes pontuais do pipeline fixo, as mesmas da lâmpada da tecla O:  */
+/* posição com w = 1 e atenuação com a distância d,                   */
+/*                                                                    */
+/*   intensidade = 1 / (constante + linear x d + quadrática x d^2)    */
+/*                                                                    */
+/* O OpenGL tem só 8 luzes (GL_LIGHT0 a GL_LIGHT7). A LIGHT0 continua */
+/* sendo o sol, a lua ou a lâmpada; as fontes de luz MAIS PRÓXIMAS do */
+/* personagem ganham GL_LIGHT1 a GL_LIGHT4. As outras ficam apagadas  */
+/* até ele chegar perto.                                              */
+/*                                                                    */
+/* Procurar as fontes na matriz a cada quadro custaria caro (são      */
+/* 25 pedaços de 16 x 32 x 16 células). Por isso elas ficam numa      */
+/* lista, refeita só quando algo muda: um pedaço gerado ou            */
+/* descartado, ou uma luz colocada ou quebrada (fontesDeLuzSujas).    */
+/* ------------------------------------------------------------------ */
+
+#define MAX_FONTES_LUZ   256
+#define LUZES_DE_BLOCO   4          /* GL_LIGHT1 a GL_LIGHT4 */
+#define INTERVALO_BRASA  0.35f      /* s entre brasas de cada lanterna */
+#define RAIO_BRASA       16.0f      /* só lanternas a até isto soltam brasas */
+
+typedef struct { int x, y, z, tipo; } FonteLuz;
+
+static FonteLuz fontesDeLuz[MAX_FONTES_LUZ];
+static int numFontesDeLuz = 0;
+int fontesDeLuzSujas = 1;
+
+int emiteLuz(int tipo)
+{
+    return tipo == LANTERNA || tipo == LAVA;
+}
+
+/* percorre os pedaços ativos e guarda onde estão as fontes de luz */
+static void refazFontesDeLuz(void)
+{
+    int i, lx, y, lz;
+
+    numFontesDeLuz = 0;
+    for (i = 0; i < MAX_PEDACOS; i++) {
+        Pedaco *p = &pedacos[i];
+        if (!p->ativo) continue;
+        for (lx = 0; lx < LADO_PEDACO; lx++)
+            for (y = 0; y < ALTURA_MUNDO; y++)
+                for (lz = 0; lz < LADO_PEDACO; lz++) {
+                    int tipo = p->blocos[lx][y][lz];
+                    if (!emiteLuz(tipo) || numFontesDeLuz >= MAX_FONTES_LUZ) continue;
+                    /* da lava, só a superfície */
+                    if (tipo == LAVA && y + 1 < ALTURA_MUNDO &&
+                        p->blocos[lx][y + 1][lz] == LAVA) continue;
+                    fontesDeLuz[numFontesDeLuz].x = p->px * LADO_PEDACO + lx;
+                    fontesDeLuz[numFontesDeLuz].y = y;
+                    fontesDeLuz[numFontesDeLuz].z = p->pz * LADO_PEDACO + lz;
+                    fontesDeLuz[numFontesDeLuz].tipo = tipo;
+                    numFontesDeLuz++;
+                }
+    }
+    fontesDeLuzSujas = 0;
+}
+
+/* Centro da luz de uma fonte. A iluminação é calculada só nos vértices
+   (cantos dos blocos): com a luz rente ao chão, ela chegaria quase de
+   lado e o chão em volta ficaria escuro. Por isso ela fica um pouco
+   acima do bloco que emite. */
+static void centroDaFonte(const FonteLuz *f, float *x, float *y, float *z)
+{
+    *x = f->x + 0.5f;
+    *y = f->y + 1.0f;
+    *z = f->z + 0.5f;
+}
+
+/* índices das até LUZES_DE_BLOCO fontes mais próximas do personagem,
+   da mais próxima à mais distante; devolve quantas achou */
+static int fontesMaisProximas(int escolhidas[LUZES_DE_BLOCO])
+{
+    float distancia[LUZES_DE_BLOCO];
+    int n = 0, i, k;
+
+    for (i = 0; i < numFontesDeLuz; i++) {
+        float x, y, z, d;
+        centroDaFonte(&fontesDeLuz[i], &x, &y, &z);
+        d = (x - jogadorX) * (x - jogadorX) + (y - jogadorY) * (y - jogadorY) +
+            (z - jogadorZ) * (z - jogadorZ);
+        /* inserção ordenada: só fica se for melhor que a última */
+        if (n == LUZES_DE_BLOCO && d >= distancia[n - 1]) continue;
+        k = n < LUZES_DE_BLOCO ? n++ : n - 1;
+        while (k > 0 && distancia[k - 1] > d) {
+            distancia[k] = distancia[k - 1];
+            escolhidas[k] = escolhidas[k - 1];
+            k--;
+        }
+        distancia[k] = d;
+        escolhidas[k] = i;
+    }
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* Lava e personagem. Com os pés ou o corpo numa célula de lava:      */
+/*                                                                    */
+/*   - o passo fica mais curto (fatorMovimento, lido em atualizaJogo) */
+/*   - a cada INTERVALO_DANO_LAVA, perde DANO_LAVA de vida            */
+/*     (danoJogador, com a causa CAUSA_LAVA)                          */
+/*   - solta faíscas em volta do personagem                           */
+/*                                                                    */
+/* As faíscas e o som da lava vêm da lista das fontes de luz: só as   */
+/* superfícies entram nela, e já sabemos onde estão.                  */
+/* ------------------------------------------------------------------ */
+
+#define FATOR_LAVA          0.35f   /* fração da velocidade dentro da lava */
+#define DANO_LAVA           2       /* um coração */
+#define INTERVALO_DANO_LAVA 0.5f    /* s entre um dano e outro */
+#define INTERVALO_BOLHA     0.12f   /* s entre faíscas da lava */
+#define RAIO_LAVA           14.0f   /* faíscas e som só até esta distância */
+
+float fatorMovimento = 1.0f;
+
+/* 1 se a caixa do personagem encosta numa célula de lava */
+static int jogadorNaLava(void)
+{
+    int x = (int)floorf(jogadorX), z = (int)floorf(jogadorZ);
+    return blocoNoMundo(x, (int)floorf(jogadorY + 0.1f), z) == LAVA ||
+           blocoNoMundo(x, (int)floorf(jogadorY + 1.0f), z) == LAVA;
+}
+
+static void atualizaLava(float dt)
+{
+    static float acumuladorDano = 0.0f, acumuladorBolha = 0.0f;
+    float melhor = RAIO_LAVA * RAIO_LAVA, sx = NAN, sy = NAN, sz = NAN;
+    int i, sorteio = -1, perto = 0;
+
+    if (jogadorNaLava()) {
+        fatorMovimento = FATOR_LAVA;
+        acumuladorDano += dt;
+        if (acumuladorDano >= INTERVALO_DANO_LAVA) {
+            acumuladorDano -= INTERVALO_DANO_LAVA;
+            s11_lava(jogadorX, jogadorY + 0.4f, jogadorZ);
+            danoJogador(DANO_LAVA, CAUSA_LAVA);
+        }
+    } else {
+        fatorMovimento = 1.0f;
+        acumuladorDano = INTERVALO_DANO_LAVA;   /* o primeiro dano é imediato */
+    }
+
+    /* a superfície mais próxima (som) e uma sorteada entre as próximas
+       (faísca); a contagem vira o sorteio por "reservatório": a k-ésima
+       candidata substitui a escolhida com chance 1/k */
+    for (i = 0; i < numFontesDeLuz; i++) {
+        const FonteLuz *f = &fontesDeLuz[i];
+        float dx, dy, dz, d;
+        if (f->tipo != LAVA) continue;
+        dx = f->x + 0.5f - jogadorX; dy = f->y + 1.0f - jogadorY; dz = f->z + 0.5f - jogadorZ;
+        d = dx * dx + dy * dy + dz * dz;
+        if (d >= RAIO_LAVA * RAIO_LAVA) continue;
+        if (d < melhor) { melhor = d; sx = f->x + 0.5f; sy = f->y + 1.0f; sz = f->z + 0.5f; }
+        perto++;
+        if (espalha(perto, (int)(acumuladorBolha * 1000.0f) + i, CANAL_LAGO) * perto < 1.0f)
+            sorteio = i;
+    }
+    s11_lava_som(sx, sy, sz);
+
+    acumuladorBolha += dt;
+    if (acumuladorBolha >= INTERVALO_BOLHA) {
+        acumuladorBolha -= INTERVALO_BOLHA;
+        if (sorteio >= 0) {
+            const FonteLuz *f = &fontesDeLuz[sorteio];
+            s11_lava(f->x + 0.5f, f->y + 1.0f, f->z + 0.5f);
+        }
+    }
+}
+
+/* a cada quadro de jogo, com o tempo de quadro: brasas das lanternas,
+   vento do deserto e lava */
+void atualizaAmbiente(float dt)
+{
+    static float acumulador = 0.0f;
+    int i;
+
+    if (fontesDeLuzSujas) refazFontesDeLuz();
+    atualizaLava(dt);
+
+    /* vento: forte no deserto, um pouco mais à noite */
+    s11_vento(biomaEm((int)floorf(jogadorX), (int)floorf(jogadorZ)) == BIOMA_DESERTO
+              ? VOLUME_VENTO + VOLUME_VENTO_NOITE * ehNoite() : 0.0f, dt);
+
+    acumulador += dt;
+    if (acumulador < INTERVALO_BRASA) return;
+    acumulador -= INTERVALO_BRASA;
+    for (i = 0; i < numFontesDeLuz; i++) {
+        const FonteLuz *f = &fontesDeLuz[i];
+        float dx = f->x + 0.5f - jogadorX, dz = f->z + 0.5f - jogadorZ;
+        if (f->tipo == LANTERNA && dx * dx + dz * dz < RAIO_BRASA * RAIO_BRASA)
+            s11_brasa(f->x + 0.5f, f->y + 0.62f, f->z + 0.5f);
+    }
+}
+
+/* Depois do céu e antes dos blocos, com a câmera já posicionada: a
+   posição de uma luz é transformada pela MODELVIEW do momento em que é
+   enviada, então ela precisa vir depois do gluLookAt para ficar presa
+   ao mundo (como a do sol, em atualizaCeuELuz). */
+void desenhaAmbiente(void)
+{
+    static const GLfloat lanterna[] = { 1.00f, 0.72f, 0.38f, 1.0f };
+    static const GLfloat lava[]     = { 0.80f, 0.34f, 0.09f, 1.0f };  /* várias juntas */
+    static const GLfloat nada[]     = { 0.0f, 0.0f, 0.0f, 1.0f };
+    int escolhidas[LUZES_DE_BLOCO], n, i;
+
+    desenhaLava();                          /* opaca: a ordem não importa */
+
+    if (fontesDeLuzSujas) refazFontesDeLuz();
+    n = fontesMaisProximas(escolhidas);
+
+    for (i = 0; i < LUZES_DE_BLOCO; i++) {
+        GLenum luz = GL_LIGHT1 + i;
+        GLfloat posicao[4];
+        const FonteLuz *f;
+
+        if (i >= n) { glDisable(luz); continue; }
+        f = &fontesDeLuz[escolhidas[i]];
+        centroDaFonte(f, &posicao[0], &posicao[1], &posicao[2]);
+        posicao[3] = 1.0f;                  /* w = 1: pontual */
+
+        glLightfv(luz, GL_POSITION, posicao);
+        glLightfv(luz, GL_AMBIENT, nada);
+        glLightfv(luz, GL_DIFFUSE, f->tipo == LANTERNA ? lanterna : lava);
+        glLightfv(luz, GL_SPECULAR, nada);
+        /* alcance de uns 6 blocos: a 1 bloco, 0,8; a 3, 0,4; a 6, 0,15 */
+        glLightf(luz, GL_CONSTANT_ATTENUATION, 1.0f);
+        glLightf(luz, GL_LINEAR_ATTENUATION, 0.15f);
+        glLightf(luz, GL_QUADRATIC_ATTENUATION, 0.12f);
+        glEnable(luz);
+    }
+}
+
+/* depois da cena 3D, sobre a imagem já desenhada. As luzes dos blocos
+   valem só para a cena: apagadas aqui, não acendem a demonstração da
+   tecla I nem a interface. */
+void posProcessamento(void)
+{
+    int i, tipo;
+    float ox, oy, oz;
+    GLint texturaAntes = 0;
+
+    for (i = 0; i < LUZES_DE_BLOCO; i++) glDisable(GL_LIGHT1 + i);
+
+    /* o olho está dentro da água ou da lava? */
+    posicaoDoOlho(&ox, &oy, &oz);
+    tipo = blocoNoMundo((int)floorf(ox), (int)floorf(oy), (int)floorf(oz));
+    if ((tipo != AGUA && tipo != LAVA) || !programaTela) return;
+
+    /* copia a imagem da cena (o buffer de trás) para a textura; ela é
+       refeita só quando a janela muda de tamanho */
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texturaAntes);
+    if (!texturaTela) glGenTextures(1, &texturaTela);
+    glBindTexture(GL_TEXTURE_2D, texturaTela);
+    if (larguraTexturaTela != larguraJanela || alturaTexturaTela != alturaJanela) {
+        larguraTexturaTela = larguraJanela; alturaTexturaTela = alturaJanela;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, larguraJanela, alturaJanela, 0,
+                     GL_RGB, GL_UNSIGNED_BYTE, NULL);
+    }
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, larguraJanela, alturaJanela);
+
+    /* redesenha a imagem na tela inteira: o vértice já sai em
+       coordenadas de recorte (-1 a 1), sem matrizes */
+    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE);
+    glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST); glDisable(GL_CULL_FACE);
+    glUseProgram(programaTela);
+    glUniform1i(telaImagemLoc, 0);
+    glUniform1f(telaTempoLoc, glutGet(GLUT_ELAPSED_TIME) / 1000.0f);
+    glUniform2f(telaTamanhoLoc, (float)larguraJanela, (float)alturaJanela);
+    if (tipo == AGUA) {                     /* azul, ondulação suave */
+        glUniform3f(telaCorLoc, 0.20f, 0.45f, 0.85f);
+        glUniform1f(telaMisturaLoc, 0.55f);
+        glUniform1f(telaOndaLoc, 0.004f);
+    } else {                                /* lava: laranja, o calor tremendo */
+        glUniform3f(telaCorLoc, 1.00f, 0.42f, 0.08f);
+        glUniform1f(telaMisturaLoc, 0.80f);
+        glUniform1f(telaOndaLoc, 0.009f);
+    }
+    glBegin(GL_QUADS);
+    glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(1, 1); glVertex2f(-1, 1);
+    glEnd();
+    glUseProgram(0);
+    glPopAttrib();
+    glBindTexture(GL_TEXTURE_2D, (GLuint)texturaAntes);
+}
+
+/* tecla B: liga e desliga o balanço das folhas e plantas */
+void alternaVento(void)
+{
+    ventoNasPlantas = !ventoNasPlantas;
+}
 
 
 /* ================================================================== */
@@ -2898,7 +4092,7 @@ int   jogadorNoChao = 0;
 /* Uma célula impede a passagem? Abaixo do fundo e em pedaço ainda    */
 /* não gerado conta como sólido, para ninguém cair por um buraco que  */
 /* ainda não existe; acima do teto deixa passar. Dentro, VAZIO, AGUA  */
-/* e PLANTA deixam passar.                                            */
+/* e as plantas (ehPlanta) deixam passar.                             */
 /* ------------------------------------------------------------------ */
 
 int blocoSolido(int x, int y, int z)
@@ -2910,7 +4104,7 @@ int blocoSolido(int x, int y, int z)
     if (!pedacoEm(pedacoDe(x), pedacoDe(z))) return 1;  /* não gerado */
 
     tipo = blocoNoMundo(x, y, z);
-    return tipo != VAZIO && tipo != AGUA && tipo != PLANTA;
+    return tipo != VAZIO && tipo != AGUA && tipo != LAVA && !ehPlanta(tipo);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3519,10 +4713,10 @@ int  inimigoMirado = -1;
 /* face foi atingida. Células fora da matriz são só atravessadas.     */
 /* ------------------------------------------------------------------ */
 
-/* A água não é alvo: o raio passa por ela, como no Minecraft */
+/* A água e a lava não são alvo: o raio passa por elas, como no Minecraft */
 int blocoSelecionavel(int tipo)
 {
-    return tipo != VAZIO && tipo != AGUA;
+    return tipo != VAZIO && tipo != AGUA && tipo != LAVA;
 }
 
 int percursoEmGrade(float ox, float oy, float oz, float dx, float dy, float dz,
@@ -3715,7 +4909,7 @@ void colocaBlocoMirado(void)
 
     if (!dentroDoMundo(alvo.ax, alvo.ay, alvo.az)) return;
     anterior = blocoNoMundo(alvo.ax, alvo.ay, alvo.az);
-    if (anterior != VAZIO && anterior != AGUA) return;
+    if (anterior != VAZIO && anterior != AGUA && anterior != LAVA) return;
     if (CONSOME_ITENS && contagem[tipo] <= 0) return;
 
     colocaBloco(tipo, alvo.ax, alvo.ay, alvo.az);
@@ -3837,12 +5031,12 @@ void desenhaItens(void)
         const Item *it = &itens[i];
         float flutua = 0.1f + 0.05f * sinf(3.0f * it->idade);
 
-        if (it->tipo == PLANTA || it->tipo == MACA) {   /* imagem (semana 8) */
+        if (ehPlanta(it->tipo) || it->tipo == MACA) {   /* imagem (semana 8) */
             glPushMatrix();
             glTranslatef(it->x, it->y + flutua, it->z);
             glScalef(0.6f, 0.6f, 0.6f);
             glDisable(GL_CULL_FACE);
-            desenhaItem(it->tipo == PLANTA ? CEL_FOLHA : SEM_TEXTURA);
+            desenhaItem(ehPlanta(it->tipo) ? celulaDaPlanta(it->tipo) : SEM_TEXTURA);
             glEnable(GL_CULL_FACE);
             glPopMatrix();
             continue;
@@ -4185,6 +5379,65 @@ int ehNoite(void)
 
 
 /* ================================================================== */
+/* COMBATE E OBJETIVO                                                 */
+/*                                                                    */
+/* Dano e morte do jogador, ferramentas na mão, inimigos novos e o    */
+/* desafio de sobreviver às noites. As funções abaixo são chamadas    */
+/* uma vez por quadro, por atualiza(), desenha(), desenhaInterface()  */
+/* e teclado().                                                       */
+/* ================================================================== */
+
+
+/* Tira vida do jogador. Por enquanto, sem tela de morte: na vida zero,
+   ele reaparece no início. */
+void danoJogador(int quantidade, int causa)
+{
+    (void)causa;
+    vidaJogador -= quantidade;
+    tituloSujo = 1;
+    s11_dano_jogador(vidaJogador <= 0);
+    if (vidaJogador <= 0) reapareceJogador();
+}
+
+/* a cada quadro de jogo, com o tempo de quadro */
+void atualizaCombate(float dt)
+{
+    (void)dt;
+}
+
+/* em primeira pessoa, por cima da cena */
+void desenhaMao(void)
+{
+}
+
+/* por cima do jogo, na interface 2D */
+void desenhaHudCombate(void)
+{
+}
+
+/* telas de morte, vitória e derrota, sobre a cena escurecida */
+void desenhaTelaFinal(void)
+{
+}
+
+void tecladoTelaFinal(unsigned char tecla)
+{
+    (void)tecla;
+}
+
+/* tecla C */
+void alternaFerramenta(void)
+{
+}
+
+/* 1 se as teclas N e T podem mudar o relógio do dia */
+int relogioLivre(void)
+{
+    return 1;
+}
+
+
+/* ================================================================== */
 /* ÁUDIO E PARTÍCULAS (semana 11)                                     */
 /*                                                                    */
 /* Sons dos eventos do jogo (quebrar, colocar, pular, recolher,       */
@@ -4210,6 +5463,10 @@ int ehNoite(void)
 #define S11_FAISCA    2
 #define S11_RESPINGO  3
 #define S11_POEIRA    4
+#define S11_BRASA     5     /* da lanterna */
+#define S11_LAVA      6     /* faíscas e bolhas da lava */
+#define S11_EXPLOSAO  7     /* do creeper */
+#define S11_RASTRO    8     /* atrás da flecha */
 
 typedef struct {
     float x, y, z, vx, vy, vz, vida, total, tamanho, r, g, b, alpha;
@@ -4234,10 +5491,22 @@ static float s11rand(void)
 }
 static float s11entre(float a, float b) { return a + (b - a) * s11rand(); }
 
+/* Os sons curtos tocam em dois grupos da miniaudio, cada um com o seu
+   volume: os passos (VOLUME_PASSOS) e os outros efeitos
+   (VOLUME_EFEITOS). grupoDoProximoSom escolhe os passos só para o
+   próximo tocar(); sem ele, o som vai para os efeitos. */
+static ma_sound_group grupoPassos, grupoEfeitos;
+static int grupoPassosOK = 0, grupoEfeitosOK = 0;
+static ma_sound_group *grupoDoProximoSom = NULL;
+
 static void tocar(const char *arq)
 {
+    ma_sound_group *grupo = grupoDoProximoSom;
+
+    if (!grupo && grupoEfeitosOK) grupo = &grupoEfeitos;
+    grupoDoProximoSom = NULL;
     if (audioOK) {
-        ma_result r = ma_engine_play_sound(&motorAudio, arq, NULL);
+        ma_result r = ma_engine_play_sound(&motorAudio, arq, grupo);
         if (r != MA_SUCCESS) fprintf(stderr, "[Semana11] WAV indisponivel: %s\n", arq);
     }
 }
@@ -4261,11 +5530,11 @@ static void tocarVar(const char *prefixo)
 static const char *materialSom(int tipo)
 {
     switch (tipo) {
-        case PEDRA:  return "pedra";
-        case TRONCO: return "madeira";
+        case PEDRA: case TIJOLO: case ARENITO: case ARGILA: return "pedra";
+        case TRONCO: case TABUAS: case CACTO: return "madeira";
         case AREIA:  return "areia";
         case NEVE:   return "neve";
-        case VIDRO:  return "vidro";
+        case VIDRO: case LANTERNA: return "vidro";
         default:     return "grama";    /* terra, folhas e plantas: solo e vegetação */
     }
 }
@@ -4277,6 +5546,8 @@ static void tocarMaterial(const char *acao, int tipo)
     char prefixo[48];
     const char *m = materialSom(tipo);
 
+    if (strcmp(acao, "passo") == 0 && grupoPassosOK)
+        grupoDoProximoSom = &grupoPassos;
     if (strcmp(acao, "passo") != 0 && strcmp(m, "grama") == 0)
         snprintf(prefixo, sizeof prefixo, "%s", acao);
     else
@@ -4292,6 +5563,7 @@ void s11_audio_pause(void)
     if (loopsOK & 2) ma_sound_set_volume(&somAgua, 0);
     if (loopsOK & 4) ma_sound_set_volume(&somDia, 0);
     if (loopsOK & 8) ma_sound_set_volume(&somNoite, 0);
+    s11_deserto_pausa();
     primeiroPasso = 1;
     passosAcumulados = 0;
 }
@@ -4325,6 +5597,12 @@ int s11_init(void)
         return 0;
     }
     audioOK = 1;
+    /* volume do jogo inteiro: multiplica todos os sons (ver VOLUME_) */
+    ma_engine_set_volume(&motorAudio, VOLUME_GERAL);
+    grupoPassosOK = ma_sound_group_init(&motorAudio, 0, NULL, &grupoPassos) == MA_SUCCESS;
+    if (grupoPassosOK) ma_sound_group_set_volume(&grupoPassos, VOLUME_PASSOS);
+    grupoEfeitosOK = ma_sound_group_init(&motorAudio, 0, NULL, &grupoEfeitos) == MA_SUCCESS;
+    if (grupoEfeitosOK) ma_sound_group_set_volume(&grupoEfeitos, VOLUME_EFEITOS);
     if (iniciaLoop(&somFogo,  "sons/fogo.wav",  1)) loopsOK |= 1;
     if (iniciaLoop(&somAgua,  "sons/agua.wav",  1)) loopsOK |= 2;
     if (iniciaLoop(&somDia,   "sons/dia.wav",   0)) loopsOK |= 4;
@@ -4339,6 +5617,10 @@ void s11_shutdown(void)
     if (loopsOK & 2) ma_sound_uninit(&somAgua);
     if (loopsOK & 4) ma_sound_uninit(&somDia);
     if (loopsOK & 8) ma_sound_uninit(&somNoite);
+    s11_deserto_fim();
+    if (grupoPassosOK) ma_sound_group_uninit(&grupoPassos);
+    if (grupoEfeitosOK) ma_sound_group_uninit(&grupoEfeitos);
+    grupoPassosOK = grupoEfeitosOK = 0;
     ma_engine_uninit(&motorAudio);
     audioOK = 0; loopsOK = 0;
 }
@@ -4371,7 +5653,23 @@ static void emitir(int tipo, float x, float y, float z, int n, float r, float g,
                                     q->vy = s11entre(1.7f, 3.5f); q->alpha = .8f; }
         if (tipo == S11_POEIRA)   { q->total = q->vida = s11entre(.3f, .7f); q->tamanho = .075f;
                                     q->vy = s11entre(.15f, .5f); q->alpha = .8f; q->vx *= .75f; q->vz *= .75f; }
+        switch (tipo) {             /* provisórios: cada um é ajustado por quem o usa */
+            case S11_BRASA:    q->total = q->vida = s11entre(.6f, 1.3f); q->vx *= .08f; q->vz *= .08f;
+                               q->vy = s11entre(.25f, .6f); q->tamanho = s11entre(.018f, .03f);
+                               q->x = x + s11entre(-.08f, .08f); q->z = z + s11entre(-.08f, .08f); q->y = y; break;
+            case S11_LAVA:     q->total = q->vida = s11entre(.5f, 1.1f); q->vx *= .25f; q->vz *= .25f;
+                               q->vy = s11entre(1.6f, 3.2f); q->tamanho = s11entre(.03f, .06f); break;
+            case S11_EXPLOSAO: q->tamanho = s11entre(.2f, .4f); break;
+            case S11_RASTRO:   q->vx = q->vy = q->vz = 0; q->tamanho = .03f; q->alpha = .6f; break;
+        }
     }
+}
+
+/* partículas que somam luz em vez de misturar (ver s11_draw_transparente) */
+static int particulaAditiva(int tipo)
+{
+    return tipo == S11_FAISCA || tipo == S11_BRASA || tipo == S11_LAVA ||
+           tipo == S11_EXPLOSAO;
 }
 
 /* cor dos fragmentos e da poeira de cada material */
@@ -4385,6 +5683,15 @@ static void corBloco(int t, float *r, float *g, float *b)
         case FOLHA:  *r = .20f; *g = .53f; *b = .18f; break;
         case NEVE:   *r = .88f; *g = .94f; *b = .98f; break;
         case VIDRO:  *r = .62f; *g = .84f; *b = .91f; break;
+        case ARENITO: *r = .84f; *g = .77f; *b = .53f; break;
+        case CACTO:   *r = .31f; *g = .56f; *b = .24f; break;
+        case TABUAS:  *r = .67f; *g = .50f; *b = .31f; break;
+        case TIJOLO:  *r = .60f; *g = .27f; *b = .22f; break;
+        case ARGILA:  *r = .60f; *g = .37f; *b = .26f; break;
+        case LANTERNA: *r = .98f; *g = .78f; *b = .43f; break;
+        case PLANTA: case CAPIM: *r = .33f; *g = .62f; *b = .24f; break;
+        case FLOR_AMARELA: *r = .95f; *g = .80f; *b = .20f; break;
+        case ARBUSTO_SECO: *r = .55f; *g = .40f; *b = .24f; break;
         default:     *r = .53f; *g = .37f; *b = .25f;  /* terra */
     }
 }
@@ -4401,7 +5708,12 @@ void s11_place(int tipo, float x, float y, float z)
     (void)x; (void)y; (void)z;
     tocarMaterial("colocar", tipo);
 }
-void s11_jump(float x, float y, float z)    { (void)x; (void)y; (void)z; tocarVar("pular"); }
+void s11_jump(float x, float y, float z)
+{
+    (void)x; (void)y; (void)z;
+    if (grupoPassosOK) grupoDoProximoSom = &grupoPassos;    /* volume dos passos */
+    tocarVar("pular");
+}
 void s11_collect(float x, float y, float z) { (void)x; (void)y; (void)z; tocarVar("coletar"); }
 void s11_hit(float x, float y, float z)
 {
@@ -4446,15 +5758,15 @@ void s11_update(float dt, float x, float y, float z, float cx, float cy, float c
     if (audioOK) {
         ma_engine_listener_set_position(&motorAudio, 0, cx, cy, cz);
         ma_engine_listener_set_direction(&motorAudio, 0, dx, dy, dz);
-        if (loopsOK & 1) { ma_sound_set_position(&somFogo, fx, fy, fz); ma_sound_set_volume(&somFogo, .40f); }
+        if (loopsOK & 1) { ma_sound_set_position(&somFogo, fx, fy, fz); ma_sound_set_volume(&somFogo, VOLUME_FOGUEIRA); }
         if (loopsOK & 2) {
             /* NAN quando não há água por perto (fonteDeAgua) */
             if (isfinite(ax) && isfinite(ay) && isfinite(az)) {
-                ma_sound_set_position(&somAgua, ax, ay, az); ma_sound_set_volume(&somAgua, .64f);
+                ma_sound_set_position(&somAgua, ax, ay, az); ma_sound_set_volume(&somAgua, VOLUME_AGUA);
             } else ma_sound_set_volume(&somAgua, 0.0f);
         }
-        if (loopsOK & 4) ma_sound_set_volume(&somDia,   .20f * (1.0f - noiteMix));
-        if (loopsOK & 8) ma_sound_set_volume(&somNoite, .20f * noiteMix);
+        if (loopsOK & 4) ma_sound_set_volume(&somDia,   VOLUME_DIA * (1.0f - noiteMix));
+        if (loopsOK & 8) ma_sound_set_volume(&somNoite, VOLUME_NOITE * noiteMix);
     }
 
     plano = sqrtf((x - passoAntigoX) * (x - passoAntigoX) + (z - passoAntigoZ) * (z - passoAntigoZ));
@@ -4462,8 +5774,10 @@ void s11_update(float dt, float x, float y, float z, float cx, float cy, float c
     if (noChao && blocoPes != VAZIO && plano > .002f && plano < 1.7f) {
         passosAcumulados += plano;
         while (passosAcumulados >= .8f) {
-            if (blocoPes == AGUA) tocarVar("respingo");
-            else                  tocarMaterial("passo", blocoPes);
+            if (blocoPes == AGUA) {
+                if (grupoPassosOK) grupoDoProximoSom = &grupoPassos;
+                tocarVar("respingo");
+            } else tocarMaterial("passo", blocoPes);
             passosAcumulados -= .8f;
         }
     }
@@ -4485,7 +5799,8 @@ void s11_update(float dt, float x, float y, float z, float cx, float cy, float c
 
         q->vida -= dt;
         if (q->vida <= 0) { q->vivo = 0; continue; }
-        if (q->tipo == S11_FRAGMENTO || q->tipo == S11_RESPINGO) q->vy -= gravidade * dt;
+        if (q->tipo == S11_FRAGMENTO || q->tipo == S11_RESPINGO || q->tipo == S11_LAVA)
+            q->vy -= gravidade * dt;
         if (q->tipo == S11_POEIRA) q->vy -= .9f * dt;
         q->x += q->vx * dt; q->y += q->vy * dt; q->z += q->vz * dt;
         if (q->tipo == S11_FUMACA) q->tamanho += .13f * dt;
@@ -4547,7 +5862,7 @@ void s11_draw_transparente(int i)
     glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_CURRENT_BIT | GL_TEXTURE_BIT);
     glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glDisable(GL_CULL_FACE); glDisable(GL_ALPHA_TEST);
     glEnable(GL_DEPTH_TEST); glEnable(GL_BLEND); glDepthMask(GL_FALSE);
-    glBlendFunc(GL_SRC_ALPHA, particulas[i].tipo == S11_FAISCA ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFunc(GL_SRC_ALPHA, particulaAditiva(particulas[i].tipo) ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
     desenhaParticula(&particulas[i]);
     glPopAttrib();
 }
@@ -4591,14 +5906,90 @@ static int materialDeApoio(void)
     int t = blocoNoMundo(x, y, z), a, b;
     float meia = LARGURA_JOGADOR * .5f;
 
-    if (t != VAZIO && t != AGUA && t != PLANTA) return t;
+    if (t != VAZIO && t != AGUA && t != LAVA && !ehPlanta(t)) return t;
     for (a = (int)floorf(jogadorX - meia); a <= (int)floorf(jogadorX + meia - .001f); a++)
         for (b = (int)floorf(jogadorZ - meia); b <= (int)floorf(jogadorZ + meia - .001f); b++) {
             t = blocoNoMundo(a, y, b);
-            if (t != VAZIO && t != AGUA && t != PLANTA) return t;
+            if (t != VAZIO && t != AGUA && t != LAVA && !ehPlanta(t)) return t;
         }
     return VAZIO;
 }
+
+/* --- deserto, lava e luz --- */
+
+/* uma brasa laranja que sobe devagar e se apaga (DESERTO, LAVA E LUZ) */
+void s11_brasa(float x, float y, float z)
+{
+    emitir(S11_BRASA, x, y, z, 1, 1.0f, .55f, .15f);
+}
+
+/* Vento do deserto: um som contínuo, não posicional (vem de todo
+   lado, como o ambiente de dia e de noite). O volume vai devagar até
+   o alvo, para o vento crescer e sumir ao cruzar a borda do bioma. Só
+   é aberto na primeira vez que é preciso. */
+static ma_sound somVento;
+static int ventoAberto = 0;             /* 1: aberto; -1: falhou */
+static float volumeVento = 0.0f;
+
+void s11_vento(float alvo, float dt)
+{
+    if (!audioOK || ventoAberto < 0) return;
+    if (!ventoAberto) {
+        ventoAberto = iniciaLoop(&somVento, "sons/vento.wav", 0) ? 1 : -1;
+        if (ventoAberto < 0) return;
+    }
+    volumeVento += (alvo - volumeVento) * (dt * 0.8f > 1.0f ? 1.0f : dt * 0.8f);
+    ma_sound_set_volume(&somVento, volumeVento);
+}
+
+/* Lava: uma faísca que sobe e cai (a gravidade fica em s11_update) e,
+   às vezes, uma bolha escura que estoura na superfície */
+void s11_lava(float x, float y, float z)
+{
+    if (s11rand() < 0.7f) emitir(S11_LAVA, x, y, z, 2, 1.0f, .55f, .10f);
+    else                  emitir(S11_LAVA, x, y, z, 1, .70f, .12f, .03f);
+}
+
+/* Borbulhar da lava: som contínuo posicional, na superfície de lava
+   mais próxima (como a água em fonteDeAgua); NAN quando não há lava
+   por perto. Aberto na primeira vez que é preciso. */
+static ma_sound somLava;
+static int lavaAberta = 0;              /* 1: aberto; -1: falhou */
+
+void s11_lava_som(float x, float y, float z)
+{
+    if (!audioOK || lavaAberta < 0) return;
+    if (!isfinite(x)) {
+        if (lavaAberta == 1) ma_sound_set_volume(&somLava, 0.0f);
+        return;
+    }
+    if (!lavaAberta) {
+        lavaAberta = iniciaLoop(&somLava, "sons/lava.wav", 1) ? 1 : -1;
+        if (lavaAberta < 0) return;
+        ma_sound_set_min_distance(&somLava, 4.0f);     /* alto até 4 blocos */
+        ma_sound_set_max_distance(&somLava, 30.0f);
+    }
+    ma_sound_set_position(&somLava, x, y, z);
+    ma_sound_set_volume(&somLava, VOLUME_LAVA);
+}
+
+void s11_deserto_pausa(void)
+{
+    if (ventoAberto == 1) ma_sound_set_volume(&somVento, 0.0f);
+    if (lavaAberta == 1)  ma_sound_set_volume(&somLava, 0.0f);
+    volumeVento = 0.0f;
+}
+
+void s11_deserto_fim(void)
+{
+    if (ventoAberto == 1) ma_sound_uninit(&somVento);
+    if (lavaAberta == 1)  ma_sound_uninit(&somLava);
+    ventoAberto = 0;
+    lavaAberta = 0;
+    volumeVento = 0.0f;
+}
+
+/* --- combate e objetivo --- */
 
 
 /* ================================================================== */
@@ -4666,6 +6057,13 @@ void teclado(unsigned char tecla, int x, int y)
         return;
     }
 
+    if (estadoJogo == ESTADO_MORTO || estadoJogo == ESTADO_VITORIA ||
+        estadoJogo == ESTADO_DERROTA) {
+        tecladoTelaFinal(tecla);
+        glutPostRedisplay();
+        return;
+    }
+
     switch (tolower(tecla)) {               /* evento: para as ações discretas */
         case 27:  abreMenu(); break;        /* ESC: menu de pausa */
         case '1': case '2': case '3': case '4': case '5':
@@ -4707,10 +6105,18 @@ void teclado(unsigned char tecla, int x, int y)
         case '+': case '=': mudaZoom(+1); break;    /* '=' é o + sem Shift */
         case '-': case '_': mudaZoom(-1); break;
         case 't':                           /* ciclo de dia e noite rápido */
+            if (!relogioLivre()) break;
             duracaoCiclo = (duracaoCiclo > 60.0f) ? 20.0f : 180.0f;
             break;
         case 'n':                           /* pula para a noite ou para o dia */
+            if (!relogioLivre()) break;
             anguloSol = ehNoite() ? 18.0f : 216.0f;
+            break;
+        case 'b':                           /* folhas e plantas ao vento */
+            alternaVento();
+            break;
+        case 'c':                           /* mão, picareta ou espada */
+            alternaFerramenta();
             break;
         case 'x':                           /* atlas / texturas procedurais */
             usaTexturasProcedurais = !usaTexturasProcedurais;
@@ -4855,9 +6261,7 @@ void cliqueMouse(int botao, int estado, int x, int y)
 {
     if (estado != GLUT_DOWN) return;
 
-    if (estadoJogo == ESTADO_MENU_PRINCIPAL ||
-        estadoJogo == ESTADO_PAUSADO ||
-        estadoJogo == ESTADO_INSTRUCOES) {
+    if (estadoJogo != ESTADO_JOGANDO) {     /* menus e telas finais */
         if (botao == GLUT_LEFT_BUTTON) {
             int i;
 
@@ -4966,7 +6370,7 @@ static void atualizaJogo(void)
     anguloSol += (360.0f / duracaoCiclo) * dt;
     if (anguloSol >= 360.0f) anguloSol -= 360.0f;
 
-    float passo = VELOCIDADE * dt;
+    float passo = VELOCIDADE * dt * fatorMovimento;    /* lenta na lava */
     float giro  = VELOCIDADE_GIRO * dt;
     if (teclas['r']) passo *= FATOR_CORRIDA;    /* correr */
 
@@ -5043,6 +6447,15 @@ void atualiza(void)
     dtDoQuadro = 0.0f;
     atualizaJogo();
     if (estadoJogo != ESTADO_JOGANDO || modoDemonstracao) {
+        s11_audio_pause();
+        return;
+    }
+
+    /* mundo (luzes, lava, vento) e combate (dano, ferramentas, desafio);
+       dtDoQuadro é 0 se o jogo não avançou neste quadro */
+    atualizaAmbiente(dtDoQuadro);
+    atualizaCombate(dtDoQuadro);
+    if (estadoJogo != ESTADO_JOGANDO) {     /* o combate pode ter acabado o jogo */
         s11_audio_pause();
         return;
     }
@@ -5586,9 +6999,7 @@ static void desenhaInformacoes(void)
 
 void movimentoInterface(int x, int y)
 {
-    if (estadoJogo == ESTADO_MENU_PRINCIPAL ||
-        estadoJogo == ESTADO_PAUSADO ||
-        estadoJogo == ESTADO_INSTRUCOES) {
+    if (estadoJogo != ESTADO_JOGANDO) {     /* menus e telas finais */
         int i;
         for (i = 0; i < numeroBotoesTela(); i++)
             if (pontoNoBotao(x, y, i)) {
@@ -5606,15 +7017,26 @@ void desenhaInterface(void)
         desenhaBarraItens();
         desenhaCoracoes();
         desenhaInformacoes();
+        desenhaHudCombate();
         return;
     }
+
+    if (estadoJogo == ESTADO_MENU_PRINCIPAL)
+        desenhaFundoMenuPrincipal();
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(0.0f, 0.0f, 0.0f,
-              estadoJogo == ESTADO_MENU_PRINCIPAL ? 0.58f : 0.50f);
+              estadoJogo == ESTADO_MENU_PRINCIPAL ? escurecimentoMenuPrincipal
+                                                  : 0.50f);
     retangulo(0, 0, larguraJanela, alturaJanela);
     glDisable(GL_BLEND);
+
+    if (estadoJogo == ESTADO_MORTO || estadoJogo == ESTADO_VITORIA ||
+        estadoJogo == ESTADO_DERROTA) {
+        desenhaTelaFinal();
+        return;
+    }
 
     if (estadoJogo == ESTADO_INSTRUCOES) {
         desenhaInstrucoes();
@@ -5684,6 +7106,21 @@ const char *nomeDoTipo(int tipo)
         case ZUMBI_PELE: return "Carne";
         case PLANTA: return "Muda";
         case MACA:   return "Maca";
+        case ARENITO:  return "Arenito";
+        case CACTO:    return "Cacto";
+        case TABUAS:   return "Tabuas";
+        case TIJOLO:   return "Tijolo";
+        case ARGILA:   return "Argila";
+        case LANTERNA: return "Lanterna";
+        case LAVA:     return "Lava";
+        case AGUA:     return "Agua";
+        case CAPIM:        return "Capim";
+        case FLOR_AMARELA: return "Flor amarela";
+        case ARBUSTO_SECO: return "Arbusto seco";
+        case ESQUELETO_OSSO: return "Osso";
+        case ARCO:           return "Arco";
+        case FLECHA_HASTE:   return "Flecha";
+        case CREEPER_PELE:   return "Polvora";
         default:     return "?";
     }
 }
@@ -5769,6 +7206,7 @@ void desenha(void)
         posicionaCamera();
         atualizaCeuELuz();                  /* luz e cores, depois do gluLookAt */
         desenhaDomo();                      /* primeiro, sem profundidade */
+        desenhaAmbiente();                  /* luzes dos blocos, depois do gluLookAt */
 
         /* opacos antes dos semitransparentes: a mistura precisa do que
            está atrás já no buffer, e isso inclui o personagem */
@@ -5782,6 +7220,8 @@ void desenha(void)
         desenhaAgua();                      /* superfície da água (listas) */
         desenhaTransparentes();             /* vidro, partículas e fogueira */
         desenhaContorno();                  /* depois da cena, por cima */
+        posProcessamento();                 /* efeitos sobre a imagem da cena */
+        desenhaMao();                       /* por cima da cena, sem distorção */
     }
 
     /* interface 2D (semana 10): mira, barra e menus, por cima de tudo */
