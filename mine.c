@@ -462,6 +462,9 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 
 #define DISTANCIA_CAMERA 4.0f   /* recuo da câmera em terceira pessoa */
 #define ELEVACAO_CAMERA  1.5f   /* altura da câmera acima da cabeça */
+#define LADO_CAMERA      0.4f   /* caixa da câmera na colisão: cobre o plano próximo */
+#define RECUO_MINIMO     0.02f  /* fração do recuo que sobra encostado na parede */
+#define RECUO_SEM_CORPO  0.25f  /* abaixo disto o personagem taparia a tela */
 
 /* ------------------------------------------------------------------ */
 /* Boneco (desenho do personagem em terceira pessoa)                  */
@@ -517,6 +520,7 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define LADO_ITEM     0.25f     /* o item é um cubo pequeno */
 #define RAIO_COLETA   1.5f      /* distância para recolher, em blocos */
 #define ATRASO_COLETA 0.5f      /* s antes de poder recolher o item solto */
+#define DURACAO_ITEM  300.0f    /* s até o item abandonado sumir */
 
 /* inimigos */
 #define MAX_INIMIGOS       10
@@ -532,6 +536,9 @@ static void ma_sound_uninit(ma_sound *m) { (void)m; }
 #define RECUO_ESPADA       1.6f     /* a espada empurra isto vezes mais */
 #define INTERVALO_SPAWN    1.8f     /* s entre tentativas de surgir */
 #define DISTANCIA_SPAWN    6.0f     /* surgem a pelo menos isto do jogador */
+#define DISTANCIA_SUMIR    28.0f    /* mais longe que isto, somem. Menor que a
+                                       distância até a borda do mundo gerado
+                                       (RAIO_PEDACOS x LADO_PEDACO = 32) */
 #define DESAPARECEM_DE_DIA 1        /* 1: somem ao amanhecer, sem deixar item */
 
 /* desafio: sobreviver às noites e abater inimigos até o último amanhecer */
@@ -627,6 +634,8 @@ void desenhaTransparentes(void);    /* passada 3 (vidro e água) */
 
 /* 6. posição do olho da câmera */
 void posicaoDoOlho(float *x, float *y, float *z);
+float recuoDaCamera(void);          /* 1: recuo inteiro; menor com parede atrás */
+void alvoDaCamera(float *x, float *y, float *z);    /* para onde a terceira pessoa olha */
 
 /*
  * O cenário: a geração procedural (semente, ruído e oitavas), os
@@ -732,6 +741,7 @@ void s11_hit(float x, float y, float z);
 void s11_dano_jogador(int fatal);
 void s11_splash(float x, float y, float z);
 void s11_land(float x, float y, float z, int blocoPes);
+void s11_limpa(void);               /* apaga as partículas (nova partida) */
 /* billboard: geometria dos itens da semana 8, também usada pelas partículas */
 void desenhaBillboard(float meiaLargura, float base, float topo,
                       int texturizado, float s0, float t0, float lado);
@@ -775,6 +785,7 @@ extern float jogadorX, jogadorY, jogadorZ;
 
 extern float velocidadeY;           /* velocidade vertical, blocos/s */
 extern int   jogadorNoChao;         /* 1 se está apoiado em um bloco */
+extern float picoDaQueda;           /* maior altura dos pés desde o último apoio */
 
 /* resultado de moveCaixa: eixos em que o movimento foi barrado */
 #define BLOQ_X     1
@@ -910,6 +921,7 @@ void liberaCursor(void);
 void alternaCaptura(void);
 void cliqueMouse(int botao, int estado, int x, int y);
 void entradaJanela(int estado);
+void soltaEntradas(void);           /* esquece teclas e botões segurados */
 void mudaZoom(int direcao);
 void rodaMouse(int roda, int direcao, int x, int y);
 
@@ -970,7 +982,7 @@ extern float escurecimentoMenuPrincipal;  /* opacidade do escurecimento ali */
  * desafio. Definidos na seção COMBATE E OBJETIVO.
  */
 void danoJogador(int quantidade, int causa);    /* causa: CAUSA_ */
-void danoDeQueda(float impacto);    /* velocidade vertical ao tocar o chão */
+void danoDeQueda(float altura);     /* blocos caídos até tocar o chão */
 void recomecaPartida(void);         /* vida cheia, no início do mundo */
 extern int   causaDaMorte;          /* a CAUSA_ do último dano */
 extern float clarao;                /* s restantes de tela avermelhada */
@@ -1500,6 +1512,9 @@ void desenhaItem(int celula)
     if (texturizado) {
         coordenadasDaCelula(celula, &s0, &t0, &lado);
         glEnable(GL_TEXTURE_2D);
+        /* com as texturas procedurais (tecla X), a textura ativa pode ser a
+           do item desenhado antes */
+        glBindTexture(GL_TEXTURE_2D, atlas);
         glColor3f(1.0f, 1.0f, 1.0f);
     } else {                                /* maçã provisória: vermelha */
         glDisable(GL_TEXTURE_2D);
@@ -2014,11 +2029,49 @@ void posicaoDoOlho(float *x, float *y, float *z)
     if (modoCamera == TERCEIRA_PESSOA) {
         float ry = yaw * PI / 180.0f;
         float frenteX = sinf(ry), frenteZ = -cosf(ry);  /* só o plano do chão */
+        float recuo = recuoDaCamera();
 
-        *x -= frenteX * DISTANCIA_CAMERA;               /* atrás */
-        *y += ELEVACAO_CAMERA;                          /* acima, altura fixa */
-        *z -= frenteZ * DISTANCIA_CAMERA;
+        *x -= frenteX * DISTANCIA_CAMERA * recuo;       /* atrás */
+        *y += ELEVACAO_CAMERA * recuo;                  /* acima */
+        *z -= frenteZ * DISTANCIA_CAMERA * recuo;
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Colisão da câmera em terceira pessoa. Uma caixa pequena anda da    */
+/* cabeça até o lugar da câmera, em passos curtos, e para antes do    */
+/* primeiro bloco sólido. O resultado é a fração do caminho livre, de */
+/* RECUO_MINIMO a 1. Na projeção ortográfica o recuo é inteiro: ali a */
+/* distância não muda o tamanho das coisas, só o que é cortado.       */
+/* ------------------------------------------------------------------ */
+
+float recuoDaCamera(void)
+{
+    float ry = yaw * PI / 180.0f;
+    float dx = -sinf(ry) * DISTANCIA_CAMERA, dz = cosf(ry) * DISTANCIA_CAMERA;
+    float cabeca = jogadorY + ALTURA_OLHOS - LADO_CAMERA / 2.0f;
+    int passos = (int)(DISTANCIA_CAMERA / 0.1f), i;
+
+    if (modoCamera != TERCEIRA_PESSOA || projecaoOrtogonal) return 1.0f;
+
+    for (i = 1; i <= passos; i++) {
+        float t = (float)i / passos;
+        if (!caixaLivre(jogadorX + dx * t, cabeca + ELEVACAO_CAMERA * t,
+                        jogadorZ + dz * t, LADO_CAMERA, LADO_CAMERA))
+            return fmaxf(RECUO_MINIMO, (float)(i - 1) / passos);
+    }
+    return 1.0f;
+}
+
+/* O ponto que a câmera em terceira pessoa olha: a cabeça, deslocada na
+   vertical pelo pitch. O deslocamento encolhe junto com o recuo, então a
+   direção do olhar não muda quando a câmera encosta numa parede. */
+void alvoDaCamera(float *x, float *y, float *z)
+{
+    *x = jogadorX;
+    *y = jogadorY + ALTURA_OLHOS +
+         sinf(pitch * PI / 180.0f) * DISTANCIA_CAMERA * recuoDaCamera();
+    *z = jogadorZ;
 }
 
 
@@ -2330,7 +2383,8 @@ static void inicializaShaders(void)
         " gl_FragColor=vec4(c*d*uLuz,0.62); }\n";
     const char *vertFogo=
         "#version 120\n varying vec2 vUV; void main(){"
-        " gl_Position=gl_ModelViewProjectionMatrix*gl_Vertex; vUV=gl_MultiTexCoord0.st; }\n";
+        " vec4 olho=gl_ModelViewMatrix*gl_Vertex; gl_FogFragCoord=abs(olho.z);"
+        " gl_Position=gl_ProjectionMatrix*olho; vUV=gl_MultiTexCoord0.st; }\n";
     const char *fragFogo=
         "#version 120\n uniform float uTempo; varying vec2 vUV; void main(){"
         " float s=0.08*sin(uTempo*5.0+vUV.y*8.0);"
@@ -2338,6 +2392,7 @@ static void inicializaShaders(void)
         " float f=1.0-smoothstep(w*0.55,w,abs(vUV.x-0.5));"
         " float p=0.82+0.18*sin(uTempo*8.0+vUV.y*12.0);"
         " float a=f*(1.0-vUV.y)*p;"
+        " a*=clamp((gl_Fog.end-gl_FogFragCoord)*gl_Fog.scale,0.0,1.0);"  /* some na neblina */
         " vec3 c=mix(vec3(1.0,0.08,0.01),vec3(1.0,0.88,0.12),1.0-vUV.y);"
         " gl_FragColor=vec4(c,a); }\n";
     /* Lava: a cor vem só do tempo e da posição no mundo, sem as luzes,
@@ -3566,18 +3621,17 @@ void nuvemEm(int x, int z, int largura, int fundo)
 /* as diferenças gasta muito menos memória que guardar os pedaços.    */
 /* ------------------------------------------------------------------ */
 
-#define MAX_ALTERACOES 4096
-
 typedef struct {
     int x, y, z;                /* posição no mundo */
     unsigned char tipo;         /* o que ficou ali (VAZIO se quebrou) */
 } Alteracao;
 
-static Alteracao alteracoes[MAX_ALTERACOES];
-static int numAlteracoes = 0;
+static Alteracao *alteracoes = NULL;    /* cresce conforme a necessidade */
+static int numAlteracoes = 0, capacidadeAlteracoes = 0;
 
 /* Registra que (x, y, z) passou a ser tipo; se a posição já foi
-   alterada antes, só troca o tipo */
+   alterada antes, só troca o tipo. Com a lista cheia, ela dobra de
+   tamanho, para nenhuma construção ser esquecida. */
 void registraAlteracao(int x, int y, int z, int tipo)
 {
     int i;
@@ -3588,9 +3642,15 @@ void registraAlteracao(int x, int y, int z, int tipo)
             return;
         }
 
-    if (numAlteracoes >= MAX_ALTERACOES) {
-        printf("Aviso: limite de alteracoes atingido; esta nao sera lembrada.\n");
-        return;
+    if (numAlteracoes >= capacidadeAlteracoes) {
+        int nova = capacidadeAlteracoes > 0 ? 2 * capacidadeAlteracoes : 1024;
+        Alteracao *maior = realloc(alteracoes, nova * sizeof *maior);
+        if (!maior) {
+            printf("Aviso: sem memoria; esta alteracao nao sera lembrada.\n");
+            return;
+        }
+        alteracoes = maior;
+        capacidadeAlteracoes = nova;
     }
     alteracoes[numAlteracoes].x = x;
     alteracoes[numAlteracoes].y = y;
@@ -3717,19 +3777,30 @@ void atualizaPedacos(void)
 
 /* ------------------------------------------------------------------ */
 /* Põe o personagem no início, de pé sobre o chão. A altura vem do    */
-/* terreno gerado. Se a coluna inicial for água, árvore ou vidro,     */
-/* procura em anéis em volta a primeira coluna de terra firme.        */
+/* terreno gerado. Se a coluna inicial for água, lava, árvore ou      */
+/* vidro, procura em anéis em volta a primeira coluna de terra firme. */
+/* Se não houver nenhuma até RAIO_INICIO, aceita qualquer topo que    */
+/* não seja lava.                                                     */
 /* ------------------------------------------------------------------ */
+
+#define RAIO_INICIO 20              /* cabe nos pedaços gerados em volta */
+
+/* Leva o personagem a um lugar, parado, sem contar como queda */
+static void levaJogador(float x, float y, float z)
+{
+    jogadorX = x;
+    jogadorY = y;
+    jogadorZ = z;
+    velocidadeY = 0.0f;
+    picoDaQueda = y;
+}
 
 void posicaoInicial(void)
 {
     int cx = (int)floorf(INICIO_X), cz = (int)floorf(INICIO_Z);
-    int r, dx, dz;
+    int r, dx, dz, exigente;
 
-    jogadorX = INICIO_X;
-    jogadorZ = INICIO_Z;
-    jogadorY = ALTURA_MUNDO - 2.0f;         /* se nada servir, cai do alto */
-    velocidadeY = 0.0f;
+    levaJogador(INICIO_X, ALTURA_MUNDO - 2.0f, INICIO_Z);
     atualizaPedacos();                      /* garante o chão gerado */
 
 #if DEMO_PCG_RAND
@@ -3742,33 +3813,32 @@ void posicaoInicial(void)
                 int y = topoDaColuna(cx + dx, cz + dz);
                 if (y > melhor) {
                     melhor = y;
-                    jogadorX = cx + dx + 0.5f;
-                    jogadorY = (float)(y + 1);
-                    jogadorZ = cz + dz + 0.5f;
+                    levaJogador(cx + dx + 0.5f, (float)(y + 1), cz + dz + 0.5f);
                 }
             }
         return;
     }
 #endif
 
-    for (r = 0; r <= 6; r++)
-        for (dx = -r; dx <= r; dx++)
-            for (dz = -r; dz <= r; dz++) {
-                int x = cx + dx, z = cz + dz, y, tipo;
+    for (exigente = 1; exigente >= 0; exigente--)
+        for (r = 0; r <= RAIO_INICIO; r++)
+            for (dx = -r; dx <= r; dx++)
+                for (dz = -r; dz <= r; dz++) {
+                    int x = cx + dx, z = cz + dz, y, tipo;
 
-                if (abs(dx) != r && abs(dz) != r) continue;     /* só o anel */
-                y = topoDaColuna(x, z);
-                if (y < 0) continue;
-                tipo = blocoNoMundo(x, y, z);
-                if (tipo == AGUA || tipo == FOLHA || tipo == TRONCO || tipo == VIDRO)
-                    continue;
-                if (blocoSolido(x, y + 1, z) || blocoSolido(x, y + 2, z))
-                    continue;
-                jogadorX = x + 0.5f;
-                jogadorY = (float)(y + 1);
-                jogadorZ = z + 0.5f;
-                return;
-            }
+                    if (abs(dx) != r && abs(dz) != r) continue;     /* só o anel */
+                    y = topoDaColuna(x, z);
+                    if (y < 0) continue;
+                    tipo = blocoNoMundo(x, y, z);
+                    if (tipo == LAVA) continue;
+                    if (exigente && (tipo == AGUA || tipo == FOLHA ||
+                                     tipo == TRONCO || tipo == VIDRO))
+                        continue;
+                    if (!posicaoLivre(x + 0.5f, (float)(y + 1), z + 0.5f))
+                        continue;
+                    levaJogador(x + 0.5f, (float)(y + 1), z + 0.5f);
+                    return;
+                }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3794,8 +3864,7 @@ void saltoDemonstracao(void)
     atualizaPedacos();                      /* gera o chão de destino */
 
     y = topoDaColuna((int)floorf(jogadorX), (int)floorf(jogadorZ));
-    jogadorY = y < 0 ? ALTURA_MUNDO - 2.0f : (float)(y + 1);
-    velocidadeY = 0.0f;
+    levaJogador(jogadorX, y < 0 ? ALTURA_MUNDO - 2.0f : (float)(y + 1), jogadorZ);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3803,14 +3872,19 @@ void saltoDemonstracao(void)
 /* personagem no chão e solta os itens iniciais para recolher.        */
 /* ------------------------------------------------------------------ */
 
-void iniciaMundo(void)
+/* itens soltos perto do início (semana 8); caem até o chão. Também
+   voltam a cada nova partida (recomecaPartida). */
+static void soltaItensIniciais(void)
 {
-    posicaoInicial();
-
-    /* itens soltos perto do início (semana 8); caem até o chão */
     criaItem(PLANTA, 11.5f, topoDaColuna(11, 10) + 1.05f, 10.5f);  /* muda */
     criaItem(TERRA,  12.5f, topoDaColuna(12, 10) + 1.05f, 10.5f);
     criaItem(MACA,   13.5f, topoDaColuna(13, 10) + 1.05f, 10.5f);
+}
+
+void iniciaMundo(void)
+{
+    posicaoInicial();
+    soltaItensIniciais();
 }
 
 /* terra, folha, areia, água e neve saem da barra, mas continuam no mundo
@@ -4158,6 +4232,7 @@ float jogadorZ = INICIO_Z;  /* (posicaoInicial, chamada em main)   */
    e lidos em atualiza(). */
 float velocidadeY = 0.0f;
 int   jogadorNoChao = 0;
+float picoDaQueda = 0.0f;       /* a queda é medida daqui até o chão */
 
 /* ------------------------------------------------------------------ */
 /* Uma célula impede a passagem? Abaixo do fundo e em pedaço ainda    */
@@ -4274,15 +4349,22 @@ int moveCaixa(float *x, float *y, float *z, float largura, float altura,
 
 void moveJogador(float dx, float dy, float dz)
 {
-    int b = moveCaixa(&jogadorX, &jogadorY, &jogadorZ,
-                      LARGURA_JOGADOR, ALTURA_JOGADOR, dx, dy, dz);
+    int b, pes;
 
-    float impacto = velocidadeY;
+    if (jogadorNoChao) picoDaQueda = jogadorY;      /* estava apoiado aqui */
+
+    b = moveCaixa(&jogadorX, &jogadorY, &jogadorZ,
+                  LARGURA_JOGADOR, ALTURA_JOGADOR, dx, dy, dz);
+
+    pes = blocoNoMundo((int)floorf(jogadorX), (int)floorf(jogadorY + 0.1f),
+                       (int)floorf(jogadorZ));
+    if (jogadorY > picoDaQueda || pes == AGUA || pes == LAVA)
+        picoDaQueda = jogadorY;             /* subindo, ou o líquido amorteceu */
 
     jogadorNoChao = (b & BLOQ_BAIXO) != 0;
     if (b & (BLOQ_BAIXO | BLOQ_CIMA))
         velocidadeY = 0.0f;                 /* pisou ou bateu a cabeça */
-    if (jogadorNoChao) danoDeQueda(impacto);
+    if (jogadorNoChao) danoDeQueda(picoDaQueda - jogadorY);
 }
 
 /* ================================================================== */
@@ -4492,17 +4574,15 @@ void desenhaJogador(void)
 /* Câmera: gluLookAt(olho, alvo, cima) com os mesmos dados nos dois   */
 /* modos. Primeira pessoa: olho na altura dos olhos, alvo logo à      */
 /* frente na direção do olhar. Terceira pessoa: olho DISTANCIA_CAMERA */
-/* atrás, só no plano do chão, e ELEVACAO_CAMERA acima, para a câmera */
-/* nunca entrar no chão; o alvo é a cabeça, deslocada na vertical     */
-/* pelo pitch.                                                        */
+/* atrás, só no plano do chão, e ELEVACAO_CAMERA acima, ou mais perto */
+/* se houver um bloco no caminho (recuoDaCamera); o alvo é a cabeça,  */
+/* deslocada na vertical pelo pitch (alvoDaCamera).                   */
 /* ------------------------------------------------------------------ */
 
 void posicionaCamera(void)
 {
     float dx, dy, dz, olhoX, olhoY, olhoZ;
-    float cabecaX = jogadorX;
-    float cabecaY = jogadorY + ALTURA_OLHOS;
-    float cabecaZ = jogadorZ;
+    float alvoX, alvoY, alvoZ;
 
     direcaoDoOlhar(&dx, &dy, &dz);
     posicaoDoOlho(&olhoX, &olhoY, &olhoZ);
@@ -4512,11 +4592,8 @@ void posicionaCamera(void)
                   olhoX + dx, olhoY + dy, olhoZ + dz,
                   0.0, 1.0, 0.0);
     } else {
-        gluLookAt(olhoX, olhoY, olhoZ,
-                  cabecaX,                               /* olha o personagem, */
-                  cabecaY + dy * DISTANCIA_CAMERA,       /* inclinado pelo pitch */
-                  cabecaZ,
-                  0.0, 1.0, 0.0);
+        alvoDaCamera(&alvoX, &alvoY, &alvoZ);   /* olha o personagem */
+        gluLookAt(olhoX, olhoY, olhoZ, alvoX, alvoY, alvoZ, 0.0, 1.0, 0.0);
     }
 }
 
@@ -4650,10 +4727,9 @@ void atualizaCeuELuz(void)
     } else {
         glLightfv(GL_LIGHT0, GL_POSITION, pos);         /* depois do gluLookAt! */
     }
-    /* teclas 1, 2 e 3 na demonstração: só ambiente, + difusa, + especular */
+    /* o mundo usa sempre todas as componentes; as teclas 1, 2 e 3 valem só
+       na demonstração (ver desenha) */
     esp[0] = dif[0] * 0.85f; esp[1] = dif[1] * 0.85f; esp[2] = dif[2] * 0.85f; esp[3] = 1.0f;
-    if (modoComponentesLuz < 3) esp[0] = esp[1] = esp[2] = 0.0f;
-    if (modoComponentesLuz < 2) dif[0] = dif[1] = dif[2] = 0.0f;
     glLightfv(GL_LIGHT0, GL_DIFFUSE, dif);
     glLightfv(GL_LIGHT0, GL_SPECULAR, esp);
     brilhoDoCeu = 0.25f + 0.75f * t;                    /* para o shader da água */
@@ -4865,11 +4941,11 @@ void raioDaMira(float *ox, float *oy, float *oz, float *dx, float *dy, float *dz
     *inicio = 0.0f;
 
     if (modoCamera == TERCEIRA_PESSOA) {
-        float alvoX = jogadorX;
-        float alvoY = jogadorY + ALTURA_OLHOS + *dy * DISTANCIA_CAMERA;
-        float alvoZ = jogadorZ;
-        float vx = alvoX - *ox, vy = alvoY - *oy, vz = alvoZ - *oz;
-        float comprimento = sqrtf(vx * vx + vy * vy + vz * vz);
+        float alvoX, alvoY, alvoZ, vx, vy, vz, comprimento;
+
+        alvoDaCamera(&alvoX, &alvoY, &alvoZ);
+        vx = alvoX - *ox; vy = alvoY - *oy; vz = alvoZ - *oz;
+        comprimento = sqrtf(vx * vx + vy * vy + vz * vz);
 
         *dx = vx / comprimento;
         *dy = vy / comprimento;
@@ -4955,7 +5031,9 @@ void desenhaContorno(void)
     glEnd();
     glPopMatrix();
 
-    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_TEXTURE_2D);                /* a mão é desenhada em seguida */
+    glEnable(GL_LIGHTING);
+    glEnable(GL_FOG);
 }
 
 
@@ -4987,31 +5065,40 @@ void quebraBloco(void)
     atualizaMira();                         /* há outra coisa sob a mira agora */
 }
 
+/* 1 se a caixa, com os pés em (x, y, z), ocupa parte da célula (cx, cy,
+   cz): as mesmas contas de caixaLivre, para uma célula só */
+static int caixaNaCelula(float x, float y, float z, float largura, float altura,
+                         int cx, int cy, int cz)
+{
+    float meia = largura / 2.0f;
+
+    return cx >= (int)floorf(x - meia) && cx <= (int)floorf(x + meia - FOLGA) &&
+           cy >= (int)floorf(y)        && cy <= (int)floorf(y + altura - FOLGA) &&
+           cz >= (int)floorf(z - meia) && cz <= (int)floorf(z + meia - FOLGA);
+}
+
 /* Botão direito: o bloco escolhido vai para a célula anterior, se ela
-   estiver livre (ar ou água) e nenhuma caixa ficar presa dentro dele.
-   O teste é o da colisão: coloca, pergunta se a caixa do personagem
-   (e as dos inimigos) ainda cabe, e desfaz se não couber. */
+   estiver livre (ar, água ou lava) e ninguém, nem o personagem nem um
+   inimigo, estiver dentro dela. Só essa célula é testada: um inimigo
+   preso em outro lugar não impede a construção. */
 void colocaBlocoMirado(void)
 {
     int tipo = tiposItens[itemSelecionado];
-    int anterior, ok, i;
+    int anterior, i;
 
     if (!dentroDoMundo(alvo.ax, alvo.ay, alvo.az)) return;
     anterior = blocoNoMundo(alvo.ax, alvo.ay, alvo.az);
     if (anterior != VAZIO && anterior != AGUA && anterior != LAVA) return;
     if (CONSOME_ITENS && contagem[tipo] <= 0) return;
 
-    colocaBloco(tipo, alvo.ax, alvo.ay, alvo.az);
-
-    ok = posicaoLivre(jogadorX, jogadorY, jogadorZ);
+    if (caixaNaCelula(jogadorX, jogadorY, jogadorZ, LARGURA_JOGADOR,
+                      ALTURA_JOGADOR, alvo.ax, alvo.ay, alvo.az)) return;
     for (i = 0; i < numInimigos; i++)
-        if (!caixaLivre(inimigos[i].x, inimigos[i].y, inimigos[i].z,
-                        LARGURA_INIMIGO, ALTURA_INIMIGO))
-            ok = 0;
-    if (!ok) {                              /* prenderia alguém: desfaz */
-        colocaBloco(anterior, alvo.ax, alvo.ay, alvo.az);
-        return;
-    }
+        if (caixaNaCelula(inimigos[i].x, inimigos[i].y, inimigos[i].z,
+                          LARGURA_INIMIGO, ALTURA_INIMIGO,
+                          alvo.ax, alvo.ay, alvo.az)) return;
+
+    colocaBloco(tipo, alvo.ax, alvo.ay, alvo.az);
     registraAlteracao(alvo.ax, alvo.ay, alvo.az, tipo);  /* lembrada ao regerar */
     s11_place(tipo, (float)alvo.ax, (float)alvo.ay, (float)alvo.az);  /* som */
 
@@ -5025,11 +5112,13 @@ void colocaBlocoMirado(void)
 /* Um clique, por evento (glutMouseFunc): o esquerdo ataca o inimigo sob
    a mira, se houver (ele só é alvo se estiver mais perto que o bloco), e
    senão começa a quebrar o bloco, o que continua enquanto o botão estiver
-   segurado (atualizaQuebra); o direito coloca. Usa o resultado do quadro. */
+   segurado (atualizaQuebra). Um clique que atacou não quebra nada, mesmo
+   segurado: o bloco atrás do inimigo fica inteiro. O direito coloca. Usa
+   o resultado do quadro. */
 void cliqueEdicao(int botao)
 {
     if (botao == GLUT_LEFT_BUTTON) {
-        quebrando = 1;
+        quebrando = inimigoMirado < 0;
         iniciaGolpe();
         if (ferramenta == FERRAMENTA_ESPADA) s11_efeito("sons/espada.wav");
         if (inimigoMirado >= 0)  atacaInimigo(inimigoMirado);
@@ -5059,12 +5148,29 @@ void criaItem(int tipo, float x, float y, float z)
 {
     Item *it;
 
-    if (numItens >= MAX_ITENS) return;      /* vetor cheio: o item se perde */
-    it = &itens[numItens++];
+    if (numItens < MAX_ITENS) {
+        it = &itens[numItens++];
+    } else {                                /* vetor cheio: sai o mais velho */
+        int i;
+        it = &itens[0];
+        for (i = 1; i < numItens; i++)
+            if (itens[i].idade > it->idade) it = &itens[i];
+    }
     it->x = x;  it->y = y;  it->z = z;
     it->vy = 0.0f;
     it->idade = 0.0f;
     it->tipo = tipo;
+}
+
+/* 1 se toda a base de uma caixa está em pedaços gerados */
+static int baseGerada(float x, float z, float largura)
+{
+    float meia = largura / 2.0f;
+    int px0 = pedacoDe((int)floorf(x - meia)), px1 = pedacoDe((int)floorf(x + meia));
+    int pz0 = pedacoDe((int)floorf(z - meia)), pz1 = pedacoDe((int)floorf(z + meia));
+
+    return pedacoEm(px0, pz0) && pedacoEm(px0, pz1) &&
+           pedacoEm(px1, pz0) && pedacoEm(px1, pz1);
 }
 
 /* Física e coleta, a cada atualização. A queda é a do Bloco 4: v recebe
@@ -5081,6 +5187,13 @@ void atualizaItens(float dt)
         float dx, dy, dz;
 
         it->idade += dt;
+        if (it->idade >= DURACAO_ITEM) {    /* abandonado: libera a vaga */
+            itens[i] = itens[--numItens];
+            continue;
+        }
+        /* longe, o chão não está gerado (conta como sólido, e o item
+           subiria por ele): espera parado até o personagem voltar */
+        if (!baseGerada(it->x, it->z, LADO_ITEM)) { i++; continue; }
 
         /* um bloco colocado sobre o item o enterraria: sobe até sair */
         while (!caixaLivre(it->x, it->y, it->z, LADO_ITEM, LADO_ITEM) &&
@@ -5118,7 +5231,6 @@ void desenhaItens(void)
     int i;
 
     glEnable(GL_ALPHA_TEST);
-    glAlphaFunc(GL_GREATER, 0.1f);
 
     for (i = 0; i < numItens; i++) {
         const Item *it = &itens[i];
@@ -5140,6 +5252,8 @@ void desenhaItens(void)
         glRotatef(90.0f * it->idade, 0.0f, 1.0f, 0.0f);
         glScalef(LADO_ITEM, LADO_ITEM, LADO_ITEM);
         glTranslatef(-0.5f, -0.5f, -0.5f);  /* o cubo vai de 0 a 1: centra */
+        glAlphaFunc(GL_GREATER, 0.1f);      /* desenhaItem usa 0,5, que
+                                               descartaria o vidro (0,4) */
         desenhaBloco(it->tipo, 1.0f, TODAS_FACES);
         glPopMatrix();
     }
@@ -5226,6 +5340,7 @@ int criaInimigo(int tipo, float x, float y, float z)
 
 static void removeInimigo(int i)
 {
+    if (i < 0 || i >= numInimigos) return;
     inimigos[i] = inimigos[--numInimigos];
 }
 
@@ -5290,8 +5405,8 @@ void atualizaInimigo(Inimigo *e, float dt)
 }
 
 /* ------------------------------------------------------------------ */
-/* Surgimento: sobre um bloco sólido de chão (nem água, nem folha, nem */
-/* vidro, nem nuvem) onde a caixa do inimigo caiba, a pelo menos      */
+/* Surgimento: sobre um bloco sólido de chão (nem água, nem lava, nem  */
+/* folha, nem vidro, nem nuvem; plantas são atravessadas) onde a caixa do inimigo caiba, a pelo menos      */
 /* DISTANCIA_SPAWN do jogador, para não aparecer diante dele.         */
 /* Sorteia colunas do mapa e olha de cima para baixo.                 */
 /* ------------------------------------------------------------------ */
@@ -5304,8 +5419,8 @@ static int chaoParaSurgir(int x, int z)
     for (y = ALTURA_MUNDO - 1; y >= 0; y--) {
         int tipo = blocoNoMundo(x, y, z);
 
-        if (tipo == VAZIO || tipo == NUVEM) continue;
-        if (tipo == AGUA || tipo == FOLHA || tipo == TRONCO || tipo == VIDRO)
+        if (tipo == VAZIO || tipo == NUVEM || ehPlanta(tipo)) continue;
+        if (tipo == AGUA || tipo == LAVA || tipo == FOLHA || tipo == TRONCO || tipo == VIDRO)
             return -1;
         return caixaLivre(x + 0.5f, (float)(y + 1), z + 0.5f,
                           LARGURA_INIMIGO, ALTURA_INIMIGO) ? y + 1 : -1;
@@ -5318,7 +5433,15 @@ static float tempoSumir  = 1.0f;
 
 static void surgeEDesaparece(float dt)
 {
-    int tentativa;
+    int tentativa, i = 0;
+
+    /* quem ficou para trás some e libera a vaga, para outros surgirem
+       perto do personagem */
+    while (i < numInimigos) {
+        float dx = inimigos[i].x - jogadorX, dz = inimigos[i].z - jogadorZ;
+        if (dx * dx + dz * dz > DISTANCIA_SUMIR * DISTANCIA_SUMIR) removeInimigo(i);
+        else i++;
+    }
 
     if (!ehNoite()) {
         if (DESAPARECEM_DE_DIA && numInimigos > 0) {
@@ -5331,8 +5454,12 @@ static void surgeEDesaparece(float dt)
         return;
     }
 
+    if (numInimigos >= MAX_INIMIGOS) {      /* a contagem só corre com vaga */
+        tempoSurgir = INTERVALO_SPAWN;
+        return;
+    }
     tempoSurgir -= dt;
-    if (tempoSurgir > 0.0f || numInimigos >= MAX_INIMIGOS) return;
+    if (tempoSurgir > 0.0f) return;
     tempoSurgir = INTERVALO_SPAWN;
 
     for (tentativa = 0; tentativa < 20; tentativa++) {
@@ -5361,6 +5488,9 @@ void reapareceJogador(void)
     vidaJogador = VIDA_JOGADOR;
     invulnerabilidade = 2.0f;
     numInimigos = 0;
+    inimigoMirado = -1;                     /* o da mira não existe mais */
+    tempoSurgir = INTERVALO_SPAWN;
+    tempoSumir = 1.0f;
     tituloSujo = 1;
 }
 
@@ -5378,7 +5508,8 @@ void atualizaInimigos(float dt)
     surgeEDesaparece(dt);
     if (invulnerabilidade > 0.0f) invulnerabilidade -= dt;
 
-    for (i = 0; i < numInimigos; i++) {
+    /* o jogador pode morrer no meio do laço: o resto já não age */
+    for (i = 0; i < numInimigos && estadoJogo == ESTADO_JOGANDO; i++) {
         Inimigo *e = &inimigos[i];
 
         atualizaInimigo(e, dt);
@@ -5404,11 +5535,16 @@ void atualizaInimigos(float dt)
    com um saltinho. Sem vida, ele sai do vetor e deixa um item. */
 void atacaInimigo(int i)
 {
-    Inimigo *e = &inimigos[i];
-    float dx = e->x - jogadorX, dz = e->z - jogadorZ;
-    float distancia = sqrtf(dx * dx + dz * dz);
+    Inimigo *e;
+    float dx, dz, distancia;
     int   espada = ferramenta == FERRAMENTA_ESPADA;
     float recuo = RECUO_HORIZONTAL * (espada ? RECUO_ESPADA : 1.0f);
+
+    if (i < 0 || i >= numInimigos) return;  /* a mira pode ser de um quadro antes */
+    e = &inimigos[i];
+    dx = e->x - jogadorX;
+    dz = e->z - jogadorZ;
+    distancia = sqrtf(dx * dx + dz * dz);
 
     if (distancia < 0.001f) { dx = 0.0f; dz = -1.0f; distancia = 1.0f; }
 
@@ -5510,7 +5646,7 @@ static void terminaPartida(EstadoJogo fim)
 {
     estadoJogo = fim;
     botaoSelecionado = 0;
-    quebrando = 0;
+    soltaEntradas();
     liberaCursor();
 }
 
@@ -5528,18 +5664,15 @@ void danoJogador(int quantidade, int causa)
     if (vidaJogador == 0) terminaPartida(ESTADO_MORTO);
 }
 
-/* Queda: a altura sai da velocidade do impacto, h = v^2 / 2g. Cada bloco
-   além de ALTURA_SEM_DANO tira 1 de vida; o arredondamento absorve o
-   pedaço de quadro a mais que a velocidade ganha antes do toque. Água e
-   lava amortecem. */
-void danoDeQueda(float impacto)
+/* Queda: altura é a distância do ponto mais alto até o chão (ver
+   moveJogador), e não depende do tempo de quadro. Cada bloco além de
+   ALTURA_SEM_DANO tira 1 de vida, arredondando. Água e lava amortecem:
+   dentro delas a contagem recomeça. */
+void danoDeQueda(float altura)
 {
-    float altura = impacto * impacto / (2.0f * GRAVIDADE);
     int dano = (int)floorf(altura - ALTURA_SEM_DANO + 0.5f);
-    int pes = blocoNoMundo((int)floorf(jogadorX), (int)floorf(jogadorY + 0.1f),
-                           (int)floorf(jogadorZ));
 
-    if (impacto >= 0.0f || dano <= 0 || pes == AGUA || pes == LAVA) return;
+    if (dano <= 0) return;
     s11_efeito("sons/queda.wav");
     danoJogador(dano, CAUSA_QUEDA);
 }
@@ -5800,12 +5933,16 @@ void desenhaFlechas(void)
 /* 1 se nenhum bloco sólido separa o arco do peito do jogador */
 static int enxergaJogador(const Inimigo *e, float distancia)
 {
-    int passos = (int)(distancia / 0.25f) + 1, i;
+    /* a distância recebida é a do chão; com o desnível, um piso entre os
+       dois também é testado */
+    float desnivel = jogadorY - 0.25f - e->y;
+    float caminho = sqrtf(distancia * distancia + desnivel * desnivel);
+    int passos = (int)(caminho / 0.25f) + 1, i;
 
     for (i = 1; i < passos; i++) {
         float t = (float)i / passos;
         if (blocoSolido((int)floorf(e->x + (jogadorX - e->x) * t),
-                        (int)floorf(e->y + 1.35f + (jogadorY - 0.25f - e->y) * t),
+                        (int)floorf(e->y + 1.35f + desnivel * t),
                         (int)floorf(e->z + (jogadorZ - e->z) * t)))
             return 0;
     }
@@ -6010,16 +6147,30 @@ static void atualizaDesafio(float dt)
     eraNoite = noite;
 }
 
-/* Renascer ou voltar ao menu: tudo recomeça, menos o mundo editado */
+/* Renascer ou voltar ao menu: tudo recomeça, menos o mundo editado e as
+   preferências (câmera, zoom, texturas). O alvo da mira é refeito aqui:
+   um clique pode chegar antes da próxima atualização. */
 void recomecaPartida(void)
 {
+    yaw = pitch = 0.0f;
     reapareceJogador();
+    numItens = 0;
+    memset(contagem, 0, sizeof contagem);
+    soltaItensIniciais();
+    itemSelecionado = 0;
+    ferramenta = FERRAMENTA_MAO;
+    progressoQuebra = golpe = 0.0f;
+    fatorMovimento = 1.0f;
+    faseCaminhada = amplitudeCaminhada = 0.0f;
+    s11_limpa();
+    soltaEntradas();
     numFlechas = 0;
     clarao = 0.0f;
     empurraoX = empurraoZ = 0.0f;
     noitesVencidas = abates = eraNoite = 0;
     tempoDesafio = 0.0f;
     anguloSol = SOL_DO_INICIO;
+    atualizaMira();
 }
 
 /* a cada quadro de jogo, com o tempo de quadro */
@@ -6029,8 +6180,9 @@ void atualizaCombate(float dt)
     golpe = fmaxf(0.0f, golpe - dt);
     atualizaQuebra(dt);
     atualizaFlechas(dt);
+    if (estadoJogo != ESTADO_JOGANDO) return;   /* a flecha pode ter matado */
     atualizaEmpurrao(dt);
-    if (estadoJogo == ESTADO_JOGANDO) atualizaDesafio(dt);  /* a flecha pode ter matado */
+    atualizaDesafio(dt);
 }
 
 /* Em primeira pessoa, por cima da cena: braço e ferramenta presos à
@@ -6462,6 +6614,14 @@ void s11_update(float dt, float x, float y, float z, float cx, float cy, float c
     }
 }
 
+void s11_limpa(void)
+{
+    memset(particulas, 0, sizeof particulas);
+    primeiroPasso = 1;
+    passosAcumulados = 0;
+    estavaNaAgua = 0;
+}
+
 int s11_count(void)
 {
     int i, n = 0;
@@ -6682,11 +6842,20 @@ void s11_explosao(float x, float y, float z)
 
 int teclas[256];        /* teclas de caractere: 1 pressionada, 0 solta */
 int especiais[256];     /* teclas especiais (setas, F5): idem */
+
+/* Esquece o que estava segurado. Chamada sempre que o jogo para ou volta
+   (menus, demonstração, morte, troca de janela): a tecla solta nesse
+   meio-tempo não avisa o jogo, e a que fechou o menu não é um comando. */
+void soltaEntradas(void)
+{
+    memset(teclas, 0, sizeof teclas);
+    memset(especiais, 0, sizeof especiais);
+    quebrando = 0;
+}
+
 void teclado(unsigned char tecla, int x, int y)
 {
     (void)x; (void)y;                       /* posição do mouse: não usada */
-
-    teclas[tolower(tecla)] = 1;             /* estado: para as ações contínuas */
 
     if (estadoJogo == ESTADO_MENU_PRINCIPAL) {
         if (tecla == 27 || tolower(tecla) == 'q') exit(0);
@@ -6731,11 +6900,18 @@ void teclado(unsigned char tecla, int x, int y)
         return;
     }
 
+    /* na demonstração de iluminação o mundo está parado: só valem as teclas
+       dela, o ESC e o Tab */
+    if (modoDemonstracao && (tecla == 0 || !strchr("\x1b\t123iefgo", tolower(tecla))))
+        return;
+
+    teclas[tolower(tecla)] = 1;             /* estado: para as ações contínuas */
+
     switch (tolower(tecla)) {               /* evento: para as ações discretas */
         case 27:  abreMenu(); break;        /* ESC: menu de pausa */
         case '1': case '2': case '3': case '4': case '5':
         case '6': case '7': case '8': case '9':
-            if (modoDemonstracao && tecla <= '3') {  /* na demonstração: luz */
+            if (modoDemonstracao) {         /* 1 a 3, na demonstração: luz */
                 modoComponentesLuz = tecla - '0';
                 atualizaComponentesLuz();
                 break;
@@ -6750,6 +6926,7 @@ void teclado(unsigned char tecla, int x, int y)
             break;
         case 'i':
             modoDemonstracao = !modoDemonstracao;
+            soltaEntradas();
             break;
         case 'o':
             modoLuzPontual = !modoLuzPontual;
@@ -6791,9 +6968,11 @@ void teclado(unsigned char tecla, int x, int y)
             break;
         case 'k':                           /* semana 12: 4 pedaços à frente */
             saltoDemonstracao();
+            atualizaMira();                 /* o alvo ficou no lugar antigo */
             break;
         case 'h':                           /* semana 12: volta ao início */
             posicaoInicial();
+            atualizaMira();
             break;
     }
 }
@@ -6808,9 +6987,11 @@ void especial(int tecla, int x, int y)
 {
     (void)x; (void)y;
 
+    if (estadoJogo != ESTADO_JOGANDO || modoDemonstracao) return;
+
     if (tecla >= 0 && tecla < 256) especiais[tecla] = 1;
 
-    if (tecla == GLUT_KEY_F5 && estadoJogo == ESTADO_JOGANDO)
+    if (tecla == GLUT_KEY_F5)
         modoCamera = (modoCamera == PRIMEIRA_PESSOA) ? TERCEIRA_PESSOA
                                                      : PRIMEIRA_PESSOA;
 }
@@ -6877,8 +7058,10 @@ void movimentoMouse(int x, int y)
 
     if (dx == 0 && dy == 0) return;         /* eco do glutWarpPointer */
 
-    yaw   += dx * SENSIBILIDADE;
-    pitch -= dy * SENSIBILIDADE;            /* y de tela cresce para baixo */
+    if (!modoDemonstracao) {                /* nela, o olhar do jogo não muda */
+        yaw   += dx * SENSIBILIDADE;
+        pitch -= dy * SENSIBILIDADE;        /* y de tela cresce para baixo */
+    }
 
     if (pitch >  LIMITE_PITCH) pitch =  LIMITE_PITCH;
     if (pitch < -LIMITE_PITCH) pitch = -LIMITE_PITCH;
@@ -6948,8 +7131,8 @@ void cliqueMouse(int botao, int estado, int x, int y)
 
     /* jogando: com o cursor liberado, o clique só captura de novo; com
        ele capturado, quebra, ataca ou coloca (ver cliqueEdicao) */
-    if (!cursorCapturado) capturaCursor();
-    else                  cliqueEdicao(botao);
+    if (!cursorCapturado)       capturaCursor();
+    else if (!modoDemonstracao) cliqueEdicao(botao);    /* nela, o mundo não aparece */
 }
 
 /* O cursor entrou na janela (por exemplo, depois de trocar de janela
@@ -6980,7 +7163,7 @@ void mudaZoom(int direcao)
 void rodaMouse(int roda, int direcao, int x, int y)
 {
     (void)roda; (void)x; (void)y;
-    if (estadoJogo == ESTADO_JOGANDO)
+    if (estadoJogo == ESTADO_JOGANDO && !modoDemonstracao)
         itemSelecionado = (itemSelecionado + (direcao > 0 ? 1 : NUM_ITENS - 1)) % NUM_ITENS;
     glutPostRedisplay();
 }
@@ -7086,6 +7269,10 @@ static void atualizaJogo(void)
         if (solo != AGUA && solo != VAZIO) s11_land(jogadorX, jogadorY, jogadorZ, solo);
     }
     atualizaPedacos();      /* semana 12: gera e descarta pedaços em volta */
+    if (estadoJogo != ESTADO_JOGANDO) {     /* a queda matou: o mundo para */
+        glutPostRedisplay();
+        return;
+    }
 
     /* animação: quanto o personagem realmente andou no chão (a colisão
        pode ter recusado parte do movimento) */
@@ -7106,6 +7293,22 @@ static void atualizaJogo(void)
     glutPostRedisplay();
 }
 
+#ifdef _WIN32
+static HWND janelaDoJogo = NULL;    /* preenchida em main */
+#endif
+
+/* Pausa quando outra janela passa à frente (Alt+Tab, notificação): as
+   teclas e botões soltos lá não chegam aqui. A GLUT não avisa a troca de
+   foco, por isso a pergunta é feita ao Windows a cada quadro. */
+static void pausaSemFoco(void)
+{
+#ifdef _WIN32
+    if (estadoJogo == ESTADO_JOGANDO && janelaDoJogo != NULL &&
+        GetForegroundWindow() != janelaDoJogo)
+        abreMenu();
+#endif
+}
+
 /* A atualização de cada quadro (glutIdleFunc): o jogo e, depois, o
    áudio e as partículas da semana 11. Fora do jogo (menus, pausa,
    demonstração de iluminação), os sons contínuos ficam em silêncio. */
@@ -7115,6 +7318,7 @@ void atualiza(void)
     int tipo, naAgua;
 
     dtDoQuadro = 0.0f;
+    pausaSemFoco();
     atualizaJogo();
     if (estadoJogo != ESTADO_JOGANDO || modoDemonstracao) {
         s11_audio_pause();
@@ -7124,7 +7328,8 @@ void atualiza(void)
     /* mundo (luzes, lava, vento) e combate (dano, ferramentas, desafio);
        dtDoQuadro é 0 se o jogo não avançou neste quadro */
     atualizaAmbiente(dtDoQuadro);
-    atualizaCombate(dtDoQuadro);
+    if (estadoJogo == ESTADO_JOGANDO)       /* a lava pode ter matado */
+        atualizaCombate(dtDoQuadro);
     if (estadoJogo != ESTADO_JOGANDO) {     /* o combate pode ter acabado o jogo */
         s11_audio_pause();
         return;
@@ -7140,9 +7345,10 @@ void atualiza(void)
     /* o ouvinte fica na câmera de verdade, também em terceira pessoa */
     posicaoDoOlho(&cx, &cy, &cz);
     if (modoCamera == TERCEIRA_PESSOA) {
-        float vy = (jogadorY + ALTURA_OLHOS + dy * DISTANCIA_CAMERA) - cy;
-        float vx = jogadorX - cx, vz = jogadorZ - cz;
-        float len = sqrtf(vx * vx + vy * vy + vz * vz);
+        float vx, vy, vz, len;
+        alvoDaCamera(&vx, &vy, &vz);
+        vx -= cx; vy -= cy; vz -= cz;
+        len = sqrtf(vx * vx + vy * vy + vz * vz);
         if (len > 0.0001f) { dx = vx / len; dy = vy / len; dz = vz / len; }
     }
     fonteDeAgua(cx, cy, cz, &ax, &ay, &az);
@@ -7173,6 +7379,7 @@ void abreMenu(void)
     if (estadoJogo == ESTADO_JOGANDO) {
         estadoJogo = ESTADO_PAUSADO;
         botaoSelecionado = 0;
+        soltaEntradas();
         liberaCursor();
     }
 }
@@ -7181,6 +7388,7 @@ void fechaMenu(void)
 {
     EstadoJogo estadoAnterior = estadoJogo;
     estadoJogo = ESTADO_JOGANDO;
+    soltaEntradas();                        /* a tecla do menu não vale no jogo */
     capturaCursor();
 #if DEMO_UI_PAUSE_CLOCK
     /* O menu principal não deve gerar um arremesso ao iniciar. O defeito
@@ -7948,10 +8156,8 @@ void desenha(void)
         {
             const GLfloat posicaoDemo[] = { -3.0f, 6.0f, 5.0f,
                                              modoLuzPontual ? 1.0f : 0.0f };
-            const GLfloat difusaDemo[] = { 0.90f, 0.90f, 0.90f, 1.0f };
             glLightfv(GL_LIGHT0, GL_POSITION, posicaoDemo);
-            if (modoComponentesLuz >= 2)
-                glLightfv(GL_LIGHT0, GL_DIFFUSE, difusaDemo);
+            atualizaComponentesLuz();       /* a LIGHT0 estava com a luz do céu */
         }
         glDisable(GL_FOG);                  /* a neblina é só do mundo */
         desenhaDemonstracao();
@@ -7972,7 +8178,7 @@ void desenha(void)
         for (int i = 0; i < numInimigos; i++)
             desenhaInimigo(&inimigos[i]);
         desenhaFlechas();
-        if (modoCamera == TERCEIRA_PESSOA)
+        if (modoCamera == TERCEIRA_PESSOA && recuoDaCamera() > RECUO_SEM_CORPO)
             desenhaJogador();
         s11_draw_opacas();                  /* fragmentos, antes da transparência */
         desenhaAgua();                      /* superfície da água (listas) */
@@ -8031,7 +8237,9 @@ int main(int argc, char **argv)
     /* Maximiza a janela mantendo a moldura e a barra de título, e usa
        o ícone embutido no executável nos dois tamanhos da janela. */
     {
-        HWND janela = GetForegroundWindow();
+        /* a janela do contexto OpenGL, e não a da frente, que pode ser a de
+           outro programa */
+        HWND janela = janelaDoJogo = WindowFromDC(wglGetCurrentDC());
         HINSTANCE modulo = GetModuleHandle(NULL);
         HICON iconeGrande = (HICON)LoadImage(
             modulo, MAKEINTRESOURCE(IDI_MINECRAFT), IMAGE_ICON,
