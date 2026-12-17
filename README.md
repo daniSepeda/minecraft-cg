@@ -1,10 +1,10 @@
 # minecraft-cg
 
-![Demonstração: menu principal; o início com a casinha de vidro e a fogueira soltando fumaça; um ponto distante do mundo gerado, com montanhas nevadas; um lago com praia, onde o personagem quebra blocos, que soltam fragmentos, monta uma torre de pedra e pula; a noite no início, com zumbis sob a lâmpada e corações se esvaziando; e o menu de pausa](midia/demo-mundo-procedural.webp)
+![Demonstração: menu principal; o início com a casinha de vidro e a fogueira; uma ruína no deserto, com cactos; um lago de lava ao entardecer; um mergulho no lago, com a tela ondulando; a picareta quebrando pedra, um muro de tijolo e uma lanterna; à noite, zumbis abatidos com a espada, um esqueleto atirando flechas e um creeper explodindo e abrindo uma cratera; a tela de morte; e o menu de pausa](midia/demo-combate-biomas.webp)
 
-O vídeo não tem som; o áudio da semana 11 só se ouve rodando o jogo.
+O vídeo não tem som; o áudio só se ouve rodando o jogo.
 
-Um jogo no estilo Minecraft feito em C com OpenGL, como material da disciplina de Computação Gráfica. Quase tudo usa o pipeline fixo; só a água e a fogueira usam shaders GLSL.
+Um jogo no estilo Minecraft feito em C com OpenGL, como material da disciplina de Computação Gráfica. Quase tudo usa o pipeline fixo; só a água, a fogueira, a lava, o vento nas plantas e o efeito de tela dentro da água ou da lava usam shaders GLSL.
 
 O código do jogo está todo em um único arquivo, [`mine.c`](mine.c), comentado para ser lido do começo ao fim. O único outro código é o [`miniaudio.h`](miniaudio.h), biblioteca de áudio de terceiros (domínio público ou MIT-0), de um arquivo só.
 
@@ -15,13 +15,15 @@ O código do jogo está todo em um único arquivo, [`mine.c`](mine.c), comentado
 | Constantes e declarações antecipadas | Tipos de bloco, tamanho do mundo e dos pedaços, parâmetros do terreno, medidas do personagem; funções usadas antes de serem definidas |
 | TEXTURAS E TRANSPARÊNCIA | Atlas, célula de cada face, faces ocultas, casinha de vidro, passadas de desenho, plantas e itens como imagem |
 | ILUMINAÇÃO FIXA E DEMONSTRAÇÃO | Luz, materiais, sombreamento e a demonstração isolada (tecla I) |
-| TEXTURAS PROCEDURAIS E SHADERS GLSL | Texturas geradas no código (tecla X) e os shaders da água e do fogo |
+| TEXTURAS PROCEDURAIS E SHADERS GLSL | Texturas geradas no código (tecla X) e os shaders da água, do fogo, da lava, do vento e do efeito de tela |
 | MUNDO, GERAÇÃO PROCEDURAL e PEDAÇOS DO MUNDO | Desenho dos blocos, terreno por ruído a partir de uma semente, pedaços gerados e descartados em volta do personagem |
+| DESERTO, LAVA E LUZ | Luzes dos blocos, lava, vento e efeito de tela |
 | COLISÃO | Posição do personagem, colisão com o mundo e física vertical |
 | CÂMERA | Projeção, olhar, primeira e terceira pessoa, personagem, céu, sol, lua e luz do dia |
 | SELEÇÃO DE BLOCOS e EDIÇÃO DO MUNDO | Raio da mira, contorno, quebrar e colocar blocos |
-| ITENS e INIMIGOS | Itens soltos e recolhidos; zumbis, dano e combate |
+| ITENS e INIMIGOS | Itens soltos e recolhidos; movimento, surgimento e golpe nos inimigos |
 | DIA E NOITE | Quando é noite, a partir do ângulo do sol |
+| COMBATE E OBJETIVO | Dano e morte, ferramentas, esqueleto e flechas, creeper e explosão, contagem de noites e abates |
 | ÁUDIO E PARTÍCULAS | Sons dos eventos, passos, sons contínuos posicionais e partículas |
 | ENTRADA | Teclado, mouse e atualização de cada quadro |
 | MENU e MIRA E TÍTULO | Estados do jogo, menus, barra de itens, corações e informações em tela |
@@ -33,10 +35,25 @@ O código do jogo está todo em um único arquivo, [`mine.c`](mine.c), comentado
 - Perto do início, uma casinha de vidro, uma fogueira animada, duas nuvens e itens soltos para recolher.
 - Um personagem no estilo do Minecraft, com gravidade e pulo, que quebra e coloca blocos.
 - Ciclo de dia e noite com céu em domo, sol, lua, neblina e iluminação com materiais.
-- Zumbis que surgem à noite, perseguem e causam dano.
+- Zumbis, esqueletos com arco e creepers que surgem à noite.
+- Picareta e espada, dano por queda e tela de morte com a causa.
+- Um objetivo: sobreviver a 2 noites com pelo menos 15 abates.
 - Sons de quebrar, colocar, pular, recolher, atacar e levar dano; passos conforme o material; fogo e água que soam da posição deles; ambiente de dia e de noite.
-- Partículas: fragmentos de bloco, fumaça e faíscas da fogueira, respingos e poeira.
+- Partículas: fragmentos de bloco, fumaça e faíscas da fogueira, respingos, poeira, explosão e rastro das flechas.
 - Menu principal, pausa com instruções, mira, barra de nove blocos, dez corações de vida e informações em tela.
+
+## Combate e objetivo
+
+O desafio é chegar ao amanhecer depois da 2ª noite com pelo menos 15 abates. Se os dois valem nesse momento, é vitória; com menos abates, o prazo se esgota. O alto da tela mostra a noite atual e os abates. Morrer e renascer zera a contagem.
+
+- **Vida**: cair de mais de 3 blocos machuca, e cada bloco a mais tira 1 ponto; água e lava amortecem. A tela fica vermelha por um instante a cada dano, e a tela de morte diz a causa.
+- **Picareta**: quebra pedra, arenito e tijolo 3 vezes mais rápido. O tempo de quebra depende do bloco, e uma barra mostra o progresso.
+- **Espada**: tira 5 de vida por golpe em vez de 2, e empurra mais.
+- **Zumbi**: persegue e causa dano por contato.
+- **Esqueleto**: tenta ficar entre 8 e 12 blocos de distância, puxa a corda e atira flechas, que caem com a gravidade.
+- **Creeper**: chega perto, pisca e incha por 1,5 s e explode. A explosão abre uma cratera e causa dano e empurrão conforme a distância. Afastar-se apaga o pavio. Se ele explode sozinho, não conta como abate.
+
+As regras são constantes no começo do `mine.c`, como `NOITES_DESAFIO` e `ABATES_DESAFIO`.
 
 ## Conteúdos por aula
 
@@ -102,36 +119,42 @@ Rode o jogo **de dentro da pasta do projeto**: ele lê da pasta atual o `atlas.p
 
 ## Controles
 
+### Para jogar
+
 | Entrada | Ação |
 |---|---|
-| W / A / S / D | Andar (R, segurando, corre) |
+| W / A / S / D | Andar |
+| R (segurando) | Correr |
 | Espaço | Pular |
 | Mouse ou ← / → | Olhar |
-| Botão esquerdo | Quebrar o bloco sob a mira, ou atacar um zumbi |
+| Botão esquerdo | Atacar um inimigo, ou segurar para quebrar o bloco sob a mira |
 | Botão direito | Colocar o bloco escolhido na barra |
 | 1 a 9 ou roda | Escolher o espaço da barra |
+| C | Alternar mão, picareta e espada |
+| F5 ou V | Primeira / terceira pessoa |
 | + / - | Aproximar / afastar |
 | Tab | Liberar / capturar o cursor |
-| F5 ou V | Primeira / terceira pessoa |
-| P | Perspectiva / ortográfica |
-| N / T | Pular para a noite ou o dia / ciclo rápido |
-| O | Sol / lâmpada pontual |
-| X | Atlas / texturas procedurais |
-| B | Liga / desliga o vento nas folhas e plantas |
-| I | Demonstração de iluminação (nela, 1 a 3 escolhem as componentes da luz, F / G o sombreamento e E a emissão) |
-| K / H | Ir 4 pedaços à frente / voltar ao início |
 | ESC | Pausa, ou voltar das instruções |
 | Q (em um menu) | Sair |
 
-## Como o mundo é montado
+Trocar de janela no Windows pausa o jogo.
 
-O mundo é dividido em **pedaços** de 16 × 16 colunas e 32 blocos de altura. Só os pedaços em volta do personagem existem na memória: ao andar, os que saem do raio são descartados e os que entram são gerados.
+### Para testar e demonstrar
 
-A altura de cada coluna vem de uma função determinística da posição e da semente: um **ruído de valor** com várias oitavas, que dá colinas e vales suaves. Abaixo do nível do mar entra água, e nas margens, areia; nos picos, neve. Árvores e flores são sorteadas pela mesma função de espalhamento, por isso um pedaço descartado volta idêntico. O que o jogador quebra ou coloca fica guardado à parte e é reaplicado quando o pedaço é gerado de novo.
+Não são necessários para jogar: servem para mostrar e comparar os recursos gráficos e a geração do mundo.
 
-Todo acesso ao mundo passa por `blocoNoMundo` e `colocaBloco`, que convertem a posição para o pedaço certo. Cada pedaço é desenhado por display lists, regravadas só quando ele muda.
-
-Os blocos usam o atlas `atlas.ppm`: 64 × 64 pixels em células de 16 × 16. O magenta vira transparente (folhas), e o vidro e a água ficam semitransparentes. O leitor de PPM não aceita comentários no cabeçalho; para editar uma textura, salve como PNG e converta com `magick atlas.png atlas.ppm`.
+| Entrada | Ação |
+|---|---|
+| K | Ir 4 pedaços à frente, na direção do olhar |
+| H | Voltar ao início do mundo |
+| P | Perspectiva / ortográfica |
+| O | Sol / lâmpada pontual |
+| X | Atlas / texturas procedurais |
+| B | Ligar / desligar o vento nas folhas e plantas |
+| F / G | Sombreamento plano / Gouraud |
+| I | Abrir / fechar a demonstração de iluminação |
+| 1 / 2 / 3 (na demonstração) | Só luz ambiente / mais difusa / mais especular |
+| E (na demonstração) | Ligar / desligar a emissão do cubo |
 
 ## Demonstrações de erros (semanas 10 e 12)
 
@@ -149,6 +172,6 @@ Cada defeito mostrado em aula é uma macro de compilação; sem nenhuma, o jogo 
 
 ## Sons e imagens
 
-Os 72 sons em `sons/` (WAV mono, 44,1 kHz) vieram do PR da semana 11. A maior parte foi sintetizada pelo grupo. Oito foram adaptados de terceiros e continuam com os direitos dos seus titulares: fogo, quebrar madeira, colocar bloco, pular, atingir e coletar, a partir de vídeos do YouTube; o dano ("Steve OOF", do Minecraft) e a morte ("Mario falling"), a partir de arquivos fornecidos pelo grupo.
+Os 82 sons em `sons/` são WAV mono de 44,1 kHz. Os de combate (arco, flecha, espada, pavio, explosão, queda, vitória e derrota) foram sintetizados por código. Dos demais, a maior parte foi sintetizada pelo grupo. Oito foram adaptados de terceiros e continuam com os direitos dos seus titulares: fogo, quebrar madeira, colocar bloco, pular, atingir e coletar, a partir de vídeos do YouTube; o dano ("Steve OOF", do Minecraft) e a morte ("Mario falling"), a partir de arquivos fornecidos pelo grupo.
 
 A imagem de fundo do menu principal (`assets/ui/ui_fundo_menu.ppm`) é uma captura de tela desfocada de uma paisagem do Minecraft, fornecida pelo grupo, e continua com os direitos dos seus titulares. Ela foi convertida do WebP para PPM sem comentários no cabeçalho.
