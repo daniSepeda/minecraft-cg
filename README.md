@@ -1,8 +1,8 @@
 # minecraft-cg
 
-![Demonstração: menu principal; o início com a casinha de vidro e a fogueira soltando fumaça; um ponto distante do mundo gerado, com montanhas nevadas; um lago com praia, onde o personagem quebra blocos, que soltam fragmentos, monta uma torre de pedra e pula; a noite no início, com zumbis sob a lâmpada e corações se esvaziando; e o menu de pausa](midia/demo-mundo-procedural.webp)
+![Demonstração: menu principal; o início com a casinha de vidro e a fogueira; uma ruína no deserto, com cactos; um lago de lava ao entardecer; um mergulho no lago, com a tela ondulando; a picareta quebrando pedra, um muro de tijolo e uma lanterna; à noite, zumbis abatidos com a espada, um esqueleto atirando flechas e um creeper explodindo e abrindo uma cratera; a tela de morte; e o menu de pausa](midia/demo-combate-biomas.webp)
 
-O vídeo não tem som; o áudio da semana 11 só se ouve rodando o jogo.
+O vídeo não tem som; o áudio só se ouve rodando o jogo.
 
 Um jogo no estilo Minecraft feito em C com OpenGL, como material da disciplina de Computação Gráfica. Quase tudo usa o pipeline fixo; só a água, a fogueira, a lava, o vento nas plantas e o efeito de tela dentro da água ou da lava usam shaders GLSL.
 
@@ -119,36 +119,42 @@ Rode o jogo **de dentro da pasta do projeto**: ele lê da pasta atual o `atlas.p
 
 ## Controles
 
+### Para jogar
+
 | Entrada | Ação |
 |---|---|
-| W / A / S / D | Andar (R, segurando, corre) |
+| W / A / S / D | Andar |
+| R (segurando) | Correr |
 | Espaço | Pular |
 | Mouse ou ← / → | Olhar |
-| Botão esquerdo | Segurar para quebrar o bloco sob a mira, ou atacar um inimigo |
+| Botão esquerdo | Atacar um inimigo, ou segurar para quebrar o bloco sob a mira |
 | Botão direito | Colocar o bloco escolhido na barra |
 | 1 a 9 ou roda | Escolher o espaço da barra |
 | C | Alternar mão, picareta e espada |
+| F5 ou V | Primeira / terceira pessoa |
 | + / - | Aproximar / afastar |
 | Tab | Liberar / capturar o cursor |
-| F5 ou V | Primeira / terceira pessoa |
-| P | Perspectiva / ortográfica |
-| O | Sol / lâmpada pontual |
-| X | Atlas / texturas procedurais |
-| B | Liga / desliga o vento nas folhas e plantas |
-| I | Demonstração de iluminação (nela, 1 a 3 escolhem as componentes da luz, F / G o sombreamento e E a emissão) |
-| K / H | Ir 4 pedaços à frente / voltar ao início |
 | ESC | Pausa, ou voltar das instruções |
 | Q (em um menu) | Sair |
 
-## Como o mundo é montado
+Trocar de janela no Windows pausa o jogo.
 
-O mundo é dividido em **pedaços** de 16 × 16 colunas e 32 blocos de altura. Só os pedaços em volta do personagem existem na memória: ao andar, os que saem do raio são descartados e os que entram são gerados.
+### Para testar e demonstrar
 
-A altura de cada coluna vem de uma função determinística da posição e da semente: um **ruído de valor** com várias oitavas, que dá colinas e vales suaves. Abaixo do nível do mar entra água, e nas margens, areia; nos picos, neve. Árvores e flores são sorteadas pela mesma função de espalhamento, por isso um pedaço descartado volta idêntico. O que o jogador quebra ou coloca fica guardado à parte e é reaplicado quando o pedaço é gerado de novo.
+Não são necessários para jogar: servem para mostrar e comparar os recursos gráficos e a geração do mundo.
 
-Todo acesso ao mundo passa por `blocoNoMundo` e `colocaBloco`, que convertem a posição para o pedaço certo. Cada pedaço é desenhado por display lists, regravadas só quando ele muda.
-
-Os blocos usam o atlas `atlas.ppm`: 128 × 128 pixels em células de 16 × 16. O magenta vira transparente (folhas), e o vidro e a água ficam semitransparentes. O leitor de PPM não aceita comentários no cabeçalho; para editar uma textura, salve como PNG e converta com `magick atlas.png atlas.ppm`.
+| Entrada | Ação |
+|---|---|
+| K | Ir 4 pedaços à frente, na direção do olhar |
+| H | Voltar ao início do mundo |
+| P | Perspectiva / ortográfica |
+| O | Sol / lâmpada pontual |
+| X | Atlas / texturas procedurais |
+| B | Ligar / desligar o vento nas folhas e plantas |
+| F / G | Sombreamento plano / Gouraud |
+| I | Abrir / fechar a demonstração de iluminação |
+| 1 / 2 / 3 (na demonstração) | Só luz ambiente / mais difusa / mais especular |
+| E (na demonstração) | Ligar / desligar a emissão do cubo |
 
 ## Demonstrações de erros (semanas 10 e 12)
 
